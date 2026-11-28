@@ -1,14 +1,11 @@
 #+author: conao3
 #+date: <2020-03-20 Fri>
 
-[[https://github.com/conao3/oj.el][https://raw.githubusercontent.com/conao3/files/master/blob/headers/png/oj.el.png]]
-[[https://github.com/conao3/oj.el/blob/master/LICENSE][https://img.shields.io/github/license/conao3/oj.el.svg?style=flat-square]]
-[[https://github.com/conao3/oj.el/releases][https://img.shields.io/github/tag/conao3/oj.el.svg?style=flat-square]]
-[[https://github.com/conao3/oj.el/actions][https://github.com/conao3/oj.el/workflows/Main%20workflow/badge.svg]]
-[[https://app.codacy.com/project/conao3/oj.el/dashboard][https://img.shields.io/codacy/grade/62a36f4f04524d5e8c758440e8071c45.svg?logo=codacy&style=flat-square]]
-[[https://www.patreon.com/conao3][https://img.shields.io/badge/patreon-become%20a%20patron-orange.svg?logo=patreon&style=flat-square]]
-[[https://twitter.com/conao_3][https://img.shields.io/badge/twitter-@conao__3-blue.svg?logo=twitter&style=flat-square]]
-[[https://conao3-support.slack.com/join/shared_invite/enQtNjUzMDMxODcyMjE1LWUwMjhiNTU3Yjk3ODIwNzAxMTgwOTkxNmJiN2M4OTZkMWY0NjI4ZTg4MTVlNzcwNDY2ZjVjYmRiZmJjZDU4MDE][https://img.shields.io/badge/chat-on_slack-blue.svg?logo=slack&style=flat-square]]
+#+html: <p align="center"><img src="docs/assets/banner.png" alt="oj.el: Competitive programming tools client for AtCoder, Codeforces" width="880"></p>
+#+html: <p align="center"><strong>Competitive programming tools client for AtCoder, Codeforces</strong></p>
+#+html: <p align="center"><a href="https://github.com/conao3/oj.el/actions/workflows/test.yml"><img src="https://github.com/conao3/oj.el/actions/workflows/test.yml/badge.svg?branch=master" alt="CI"></a> <a href="https://elispore.conao3.com/?q=repo:conao3/oj.el"><img src="https://img.shields.io/static/v1?label=elispore&message=oj.el&color=c96442" alt="Elispore"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/oj.el" alt="License"></a> <a href="oj.el"><img src="https://img.shields.io/badge/Emacs-26.1%2B-7F5AB6" alt="Emacs 26.1+"></a> <a href="https://github.com/conao3/oj.el/stargazers"><img src="https://img.shields.io/github/stars/conao3/oj.el?style=flat" alt="GitHub stars"></a></p>
+#+html: <p align="center"><a href="#install">Install</a> | <a href="#usage">Usage</a> | <a href="#customize">Customize</a> | <a href="#license">License</a></p>
+#+html: <h1>oj.el</h1>
 
 * Table of Contents
 - [[#description][Description]]
@@ -464,6 +461,8 @@ All feedback and suggestions are welcome!
 
 You can use github issues, but you can also use [[https://conao3-support.slack.com/join/shared_invite/enQtNjUzMDMxODcyMjE1LWUwMjhiNTU3Yjk3ODIwNzAxMTgwOTkxNmJiN2M4OTZkMWY0NjI4ZTg4MTVlNzcwNDY2ZjVjYmRiZmJjZDU4MDE][Slack]]
 if you want a more casual conversation.
+
+Support the author on [[https://www.patreon.com/conao3][Patreon]], or follow [[https://twitter.com/conao_3][@conao_3]] on Twitter.
 
 ** Contribution
 We welcome PR!
