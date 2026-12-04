@@ -10,11 +10,6 @@ EMACS        ?= emacs
 export CASK_EMACS ?= $(EMACS)
 ELS          := $(PACKAGE_NAME).el
 
-CHECKDOC     := (progn (checkdoc-current-buffer t) \
-                 (when checkdoc-pending-errors \
-                   (princ (with-current-buffer checkdoc-diagnostic-buffer (buffer-string))) \
-                   (kill-emacs 1)))
-
 GIT_HOOKS    := pre-commit
 
 ##################################################
@@ -61,8 +56,7 @@ build: $(ELS:%.el=%.elc)
 lint: .cask/.installed
 	cask emacs --batch -l package-lint \
 		-f package-lint-batch-and-exit $(ELS)
-	cask exec $(EMACS) -Q --batch -l checkdoc $(ELS) \
-		--eval '$(CHECKDOC)'
+	cask exec $(EMACS) -Q --batch -l checkdoc $(ELS) -f checkdoc-batch
 
 test: build
 	cask exec $(EMACS) -Q --batch -L . -l $(PACKAGE_NAME)-tests.el -f cort-test-run
