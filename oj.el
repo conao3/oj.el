@@ -1,4 +1,4 @@
-;;; oj.el --- Competitive programming tools client for AtCoder, Codeforces  -*- lexical-binding: t; -*-
+;;; oj.el --- Run online judge tools  -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2020  Naoya Yamashita
 
@@ -23,15 +23,18 @@
 
 ;;; Commentary:
 
-;; Competitive programming tools client for AtCoder, Codeforces.
+;; Use M-x oj-prepare to fetch sample tests and M-x oj-test from a
+;; source file to run them.  Install the online-judge-tools and
+;; online-judge-template-generator command-line tools first.
 
 
 ;;; Code:
 
+(require 'cl-lib)
+(require 'comint)
 (require 'quickrun)
 (require 'format-spec)
 (require 'subr-x)
-(require 'seq)
 
 (defgroup oj nil
   "Competitive programming tools client."
@@ -40,12 +43,12 @@
   :link '(url-link :tag "Github" "https://github.com/conao3/oj.el"))
 
 (defcustom oj-shell-program shell-file-name
-  "Shell program to use `oj'."
+  "Shell program to run `oj' commands."
   :group 'oj
   :type 'string)
 
 (defcustom oj-home-dir (locate-user-emacs-file "oj")
-  "Directory path for `oj'."
+  "Directory where `oj-prepare' creates contest workspaces."
   :group 'oj
   :type 'directory)
 
@@ -65,6 +68,8 @@
 
 (defcustom oj-login-args nil
   "Args for `oj-login'.
+
+Each string is passed as one command-line argument.
 
 usage: oj login [-h] [-u USERNAME] [-p PASSWORD]
 [--check] [--use-browser {always,auto,never}] url
@@ -86,6 +91,8 @@ optional arguments:
 (defcustom oj-prepare-args nil
   "Args for `oj-prepare'.
 
+Each string is passed as one command-line argument.
+
 usage: oj-prepare [-h] [-v] [-c COOKIE] [--config-file CONFIG_FILE] url
 
 positional arguments:
@@ -102,6 +109,8 @@ optional arguments:
 
 (defcustom oj-test-args '()
   "Args for `oj-test'.
+
+Each string is passed as one command-line argument.
 
 Note that the runtime command (`-c') is detected automatically.
 
@@ -170,6 +179,8 @@ tips:
 (defcustom oj-submit-args '("-y")
   "Args for `oj-submit'.
 
+Each string is passed as one command-line argument.
+
 Note: --guess-cxx-compiler and --guess-python-interpreter is guessed
 from `oj-compiler-c' or `oj-compiler-python' or `quickrun' default.
 
@@ -217,21 +228,24 @@ optional arguments:
   "Default online judge service."
   :group 'oj
   :type
-  '(choice (const :tag "Aizu Online Judge"      'aoj)
-           (const :tag "Anarchy Golf"           'anrchy-golf)
-           (const :tag "AtCoder"                'atcoder)
-           (const :tag "Codeforces"             'codeforces)
-           (const :tag "CS Academy"             'cs-academy)
-           (const :tag "Facebook Hacker Cup"    'facebook-hacker-cup)
-           (const :tag "HackerRank"             'hackerrank)
-           (const :tag "Kattis"                 'kattis)
-           (const :tag "PKU JudgeOnline"        'pku)
-           (const :tag "Topcoder"               'topcoder)
-           (const :tag "Toph (Problem Archive)" 'toph)
-           (const :tag "CodeChef"               'codechef)
-           (const :tag "Sphere online judge"    'soj)
-           (const :tag "yukicoder"              'yukicoder)
-           (const :tag "Library Checker"        'library-checker)))
+  '(choice (const :tag "Aizu Online Judge"      aoj)
+           (const :tag "Anarchy Golf"           anrchy-golf)
+           (const :tag "Aizu Online Judge (Beta)" aoj2)
+           (const :tag "AtCoder"                atcoder)
+           (const :tag "Codeforces"             codeforces)
+           (const :tag "CS Academy"             cs-academy)
+           (const :tag "Facebook Hacker Cup"    facebook)
+           (const :tag "HackerRank"             hackerrank)
+           (const :tag "HackerRank Contest"     hackerrank-contest)
+           (const :tag "Kattis"                 kattis)
+           (const :tag "PKU JudgeOnline"        poj)
+           (const :tag "Topcoder"               topcoder)
+           (const :tag "Toph (Problem Archive)" toph)
+           (const :tag "CodeChef"               codechef)
+           (const :tag "Sphere online judge"    soj)
+           (const :tag "yukicoder"              yukicoder)
+           (const :tag "yukicoder Contest"      yukicoder-contest)
+           (const :tag "Library Checker"        library-checker)))
 
 (defvar oj-online-judges
   '((aoj                . ((name . "Aizu Online Judge")        (url . "https://onlinejudge.u-aizu.ac.jp/")))
@@ -270,50 +284,62 @@ NOTE: online-judge symbol MUST NOT include slash (\"/\").")
 
 ;;; Functions
 
-(defvar comint-process-echoes)
-(declare-function comint-send-input "comint")
-(declare-function comint-delete-input "comint")
-(declare-function comint-send-string "comint")
-(declare-function make-comint-in-buffer "comint")
+(defvar oj-buffer nil
+  "Current shell buffer for `oj' commands.")
 
-(defvar oj-buffer nil)
+;; Quickrun 2.2 used a slash in the names of these helpers.
+(declare-function quickrun/command-key "quickrun" (src))
+(declare-function quickrun/command-info "quickrun" (lang))
+(declare-function quickrun/template-argument "quickrun" (cmd-info src))
+(declare-function quickrun/extract-template "quickrun" (key cmd-info &optional take-list))
 
 (defun oj--exec-script (script)
-  "Exec SCRIPT in `oj-buffer'."
+  "Send SCRIPT to the `oj' shell."
   (oj-open-shell)
-  (with-current-buffer oj-buffer
-    (goto-char (point-max))
-    (comint-delete-input)
-    (comint-send-string oj-buffer script)
-    (with-current-buffer oj-buffer
-      (comint-send-input))))
+  (comint-send-string oj-buffer (concat script "\n")))
+
+(defun oj--shell-command (&rest args)
+  "Build a shell command from literal ARGS."
+  (mapconcat #'shell-quote-argument args " "))
 
 (defun oj--join-scripts (&rest scripts)
   "Join all SCRIPTS with \" && \"."
-   (string-join scripts " && "))
+  (string-join scripts " && "))
 
-(defun oj--file-readable (file)
-  "Return FILE if readable."
-  (when (file-readable-p file) file))
+(defun oj--source-file ()
+  "Return the visited local source file or signal a user error."
+  (unless (and buffer-file-name (not (file-remote-p buffer-file-name))
+               (file-regular-p buffer-file-name))
+    (user-error "Visit a saved local solution file first"))
+  buffer-file-name)
 
-(defun oj--online-judges ()
-  "Return supported online-judge symbols."
-  (mapcar #'car oj-online-judges))
+(defun oj--quickrun-command-info (file)
+  "Return Quickrun's command definition for FILE."
+  (let ((key (if (fboundp 'quickrun--command-key)
+                 (quickrun--command-key file)
+               (quickrun/command-key file))))
+    (if (fboundp 'quickrun--command-info)
+        (quickrun--command-info key)
+      (quickrun/command-info key))))
 
-(defun oj--first-value (fn lst)
-  "Apply FN for LST and return first non-nil value."
-  (when-let (val (cl-member-if fn lst))
-    (funcall fn (car val))))
-
-(defun oj--url-to-online-judge (url)
-  "Detect online-judge service from URL."
-  (oj--first-value
-   (lambda (elm)
-     (let ((sym (car elm))
-           (alist (cdr elm)))
-       (when (string-match (alist-get 'url alist) url)
-         sym)))
-   oj-online-judges))
+(defun oj--test-commands (file)
+  "Return expanded Quickrun commands for FILE."
+  (let* ((info (oj--quickrun-command-info file))
+         (templates (if (fboundp 'quickrun--extract-template)
+                        (quickrun--extract-template :exec info t)
+                      (quickrun/extract-template :exec info t)))
+         (args (if (fboundp 'quickrun--template-argument)
+                   (quickrun--template-argument info file)
+                 (quickrun/template-argument info file)))
+         (spec (mapcar (lambda (arg)
+                        (let ((key (aref (car arg) 1))
+                              (value (cdr arg)))
+                          (cons key
+                                (if (memq key '(?c ?o ?a))
+                                    value
+                                  (shell-quote-argument value)))))
+                      args)))
+    (mapcar (lambda (template) (format-spec template spec)) templates)))
 
 (defun oj--url-to-dirs (url)
   "Detect suitable dirs from URL."
@@ -423,13 +449,20 @@ NOTE: online-judge symbol MUST NOT include slash (\"/\").")
 (defun oj--shortname-to-url (shortname &optional judge)
   "Convert SHORTNAME to URL for JUDGE.
 
-  (oj--shortname-to-url \"abc167\" 'atcoder)
+  (oj--shortname-to-url \"abc167\" (quote atcoder))
   ;;=> https://atcoder.jp/contests/abc167
 
-  (oj--shortname-to-url \"abc167/a\" 'atcoder)
+  (oj--shortname-to-url \"abc167/a\" (quote atcoder))
   ;;=> https://atcoder.jp/contests/abc167/tasks/abc167_a"
-  (let ((judge* (or judge oj-default-online-judge))
-        (args (split-string shortname "/")))
+  (let* ((judge* (or judge oj-default-online-judge))
+         (judge* (pcase judge*
+                   ('facebook-hacker-cup 'facebook)
+                   ('pku 'poj)
+                   (_ judge*)))
+         (args (split-string shortname "/")))
+    (unless (and (assq judge* oj-online-judges)
+                 (not (cl-intersection args '("" "." "..") :test #'equal)))
+      (user-error "Invalid shortcode %s for %s" shortname judge*))
     (cl-case (length args)
       (1
        (concat (alist-get 'url (alist-get judge* oj-online-judges)) shortname))
@@ -446,7 +479,8 @@ NOTE: online-judge symbol MUST NOT include slash (\"/\").")
           (format "https://www.hackerrank.com/contests/%s/challenges/%s"
                   (nth 0 args) (nth 1 args)))
          (otherwise
-          (error "Slash input (%s) for %s is not supported" shortname judge*)))))))
+          (user-error "Slash input (%s) for %s is not supported" shortname judge*))))
+      (otherwise (user-error "Invalid shortcode %s" shortname)))))
 
 (defun oj--parent-dir (path)
   "Return the parent directory to PATH."
@@ -463,25 +497,26 @@ NOTE: online-judge symbol MUST NOT include slash (\"/\").")
   (interactive)
   (unless (yes-or-no-p "Install `oj', `oj-template', `selenium' via pip3?")
     (error "Abort install"))
-  (dolist (elm '(("oj" . "online-judge-tools")
+  (let (commands)
+    (dolist (elm '(("oj" . "online-judge-tools")
                  ("oj-template" . "online-judge-template-generator")
                  ("selenium" . "selenium")))
-    (unless (executable-find (car elm))
-      (unless (executable-find "python3")
-        (error "Missing `python3'.  Please ensure Emacs's PATH and the installing"))
+      (unless (executable-find (car elm))
+        (push (oj--shell-command "pip3" "install" (cdr elm)) commands)))
+    (when commands
       (unless (executable-find "pip3")
-        (error "Missing `pip3'.  Please ensure Emacs's PATH and the installing"))
-      (oj--exec-script (format "pip3 install %s" (cdr elm))))))
+        (user-error "Install pip3 and ensure it is on Emacs's PATH"))
+      (oj--exec-script (apply #'oj--join-scripts (nreverse commands))))))
 
 ;;;###autoload
 (defun oj-open-shell ()
-  "Open shell to controll `oj'."
+  "Display the interactive shell used by `oj'."
   (interactive)
   (setq oj-buffer (get-buffer-create (format "*oj - %s*" oj-shell-program)))
   (unless (process-live-p (get-buffer-process oj-buffer))
+    (make-comint-in-buffer "oj" oj-buffer oj-shell-program)
     (with-current-buffer oj-buffer
-      (setq comint-process-echoes t))
-    (make-comint-in-buffer "oj" oj-buffer shell-file-name))
+      (setq-local comint-process-echoes t)))
   (display-buffer oj-buffer))
 
 ;;;###autoload
@@ -490,130 +525,108 @@ NOTE: online-judge symbol MUST NOT include slash (\"/\").")
   (interactive)
   (let ((dir (expand-file-name (or contest "") oj-home-dir)))
     (unless (file-directory-p dir)
-      (make-directory dir))
+      (make-directory dir t))
     (dired dir)))
 
 ;;;###autoload
 (defun oj-login (name)
-  "Login online-judge system.
-
-NAME is string of (mapcar #'car oj-online-judges).
-NAME is also whole URL to login."
-  (interactive (list (completing-read "Login for: " (mapcar #'car oj-online-judges))))
-  (let ((url (if (string-match "/" name)
+  "Log in to the online judge identified by NAME or a full URL."
+  (interactive (list (completing-read "Login for: " oj-online-judges)))
+  (let ((url (if (string-match-p "\\`https?://" name)
                  name
-               (alist-get 'url (alist-get (intern name) oj-online-judges)))))
-    (oj--exec-script
-     (concat
-      (format "oj login %s" url)
-      (when oj-login-args
-        (format " %s" (mapconcat #'identity oj-login-args " ")))))))
+               (alist-get 'url (alist-get (intern-soft name) oj-online-judges)))))
+    (unless url
+      (user-error "Unknown online judge: %s" name))
+    (oj--exec-script (apply #'oj--shell-command "oj" "login" url oj-login-args))))
 
 ;;;###autoload
 (defun oj-prepare (name)
-  "Prepare new NAME working folder."
+  "Prepare a workspace for contest or problem NAME."
   (interactive
    (list (read-string
-          (format "Contest name (shortcode like `1349' or `1349/A' for %s, or URL): " oj-default-online-judge))))
-  (let* ((url (if (string-prefix-p "http" name) name (oj--shortname-to-url name)))
+          (format "Contest shortcode or URL (judge: %s): " oj-default-online-judge))))
+  (let* ((url (if (string-match-p "\\`https?://" name)
+                  name
+                (oj--shortname-to-url name)))
          (dirs (oj--url-to-dirs url))
-         (contestdir (mapconcat #'identity dirs "/"))
+         (contestdir (string-join dirs "/"))
          (path (expand-file-name contestdir oj-home-dir)))
+    (when (cl-intersection dirs '("." "..") :test #'equal)
+      (user-error "Invalid workspace path for %s" url))
+    (make-directory path t)
     (oj--exec-script
-     (format "mkdir -p %s && cd %s" path path))
-    (oj--exec-script
-     (concat
-      (format "oj-prepare %s" url)
-      (when oj-prepare-args
-        (format " %s" (mapconcat #'identity oj-prepare-args " ")))))
+     (oj--join-scripts (oj--shell-command "cd" path)
+                       (apply #'oj--shell-command "oj-prepare" url oj-prepare-args)))
     (oj-open-home-dir contestdir)))
 
 ;;;###autoload
 (defun oj-test ()
-  "Run test."
+  "Compile the current solution if needed and run its sample tests."
   (interactive)
-  (oj--exec-script (format "cd %s" default-directory))
-  (let* ((alist (quickrun--command-info
-                 (quickrun--command-key (buffer-file-name))))
-         (spec (mapcar (lambda (elm)
-                         `(,(string-to-char (substring (car elm) 1)) . ,(cdr elm)))
-                       (quickrun--template-argument alist (buffer-file-name))))
-         (exec (or (alist-get :exec alist)
-                   (alist-get :exec quickrun--default-tmpl-alist))))
-    (oj--exec-script
-     (apply
-      #'oj--join-scripts
-      (append
-       (when (consp exec)
-         (mapcar
-          (lambda (arg)
-            (format-spec arg spec))
-          (nreverse (cdr (reverse exec)))))
-       (list
-        (concat
-         "oj test"
-         (when oj-test-args
-           (format " %s" (mapconcat #'identity oj-test-args " ")))
-         " -c '" (format-spec (if (consp exec) (car (last exec)) exec) spec) "'")))))))
+  (let* ((file (oj--source-file))
+         (commands (catch 'quickrun (oj--test-commands file))))
+    (when (stringp commands)
+      (user-error "Quickrun: %s" commands))
+    (unless commands
+      (user-error "Quickrun has no command for this solution"))
+    (let ((runtime (car (last commands))))
+      (oj--exec-script
+       (apply #'oj--join-scripts
+              (oj--shell-command "cd" (file-name-directory file))
+              (append (butlast commands)
+                      (list (apply #'oj--shell-command "oj" "test"
+                                   (append oj-test-args (list "-c" runtime))))))))))
 
 ;;;###autoload
 (defun oj-submit ()
-  "Submit code."
+  "Submit the current solution file."
   (interactive)
-  (let ((alist (quickrun--command-info
-                (quickrun--command-key (buffer-file-name)))))
-    (oj--exec-script (format "cd %s" default-directory))
+  (let* ((file (oj--source-file))
+         (info (catch 'quickrun (oj--quickrun-command-info file)))
+         (compiler (alist-get :command (and (listp info) info))))
+    (when (stringp info)
+      (user-error "Quickrun: %s" info))
     (oj--exec-script
-     (concat
-      (format "oj submit %s" (buffer-file-name))
-      (when oj-submit-args
-        (format " %s" (mapconcat #'identity oj-submit-args " ")))
-      (when (or (string= "clang" oj-compiler-c)
-                (string-match "clang" (alist-get :command alist)))
-        " --guess-cxx-compiler clang")
-      (when (or (string= "pypy" oj-compiler-python)
-                (string-match "pypy" (alist-get :command alist)))
-        " --guess-python-interpreter pypy")))))
+     (oj--join-scripts
+      (oj--shell-command "cd" (file-name-directory file))
+      (apply #'oj--shell-command
+             "oj" "submit" file
+             (append oj-submit-args
+                     (when (or (equal "clang" oj-compiler-c)
+                               (and (stringp compiler) (string-match-p "clang" compiler)))
+                       '("--guess-cxx-compiler" "clang"))
+                     (when (or (equal "pypy" oj-compiler-python)
+                               (and (stringp compiler) (string-match-p "pypy" compiler)))
+                       '("--guess-python-interpreter" "pypy"))))))))
+
+(defun oj--visit-task (offset)
+  "Visit the solution in the task OFFSET positions from the current task."
+  (let* ((file (oj--source-file))
+         (task (oj--parent-dir file))
+         (contest (oj--parent-dir task))
+         (dirs (let ((default-directory (file-name-as-directory contest)))
+                 (sort (cl-remove-if-not #'file-directory-p
+                                         (file-expand-wildcards "*"))
+                       #'string<)))
+         (position (cl-position (file-name-nondirectory task) dirs :test #'equal))
+         (index (and position (+ position offset))))
+    (when-let* ((dir (and index (<= 0 index) (nth index dirs)))
+                (solution (expand-file-name (file-name-nondirectory file)
+                                            (expand-file-name dir contest))))
+      (when (file-readable-p solution)
+        (find-file solution)))))
 
 ;;;###autoload
 (defun oj-next ()
-  "Open source code for next task."
+  "Open the solution file for the next task."
   (interactive)
-  (let* ((currentfile (file-name-nondirectory (buffer-file-name)))
-         (currenttask (file-name-nondirectory (oj--parent-dir (buffer-file-name))))
-         (contestdir (oj--parent-dir (oj--parent-dir (buffer-file-name)))))
-    (when-let (nextdir (let ((default-directory contestdir))
-                         (thread-last (file-expand-wildcards "*")
-                           (cl-remove-if-not #'file-directory-p)
-                           (seq-sort #'string<)
-                           (member currenttask)
-                           (cadr))))
-      (when-let (file (thread-last nextdir
-                        (funcall (lambda (elm) (expand-file-name elm contestdir)))
-                        (funcall (lambda (elm) (expand-file-name currentfile elm)))))
-        (when (file-readable-p file)
-          (find-file file))))))
+  (oj--visit-task 1))
 
 ;;;###autoload
 (defun oj-prev ()
-  "Open source code for prev task."
+  "Open the solution file for the previous task."
   (interactive)
-  (let* ((currentfile (file-name-nondirectory (buffer-file-name)))
-         (currenttask (file-name-nondirectory (oj--parent-dir (buffer-file-name))))
-         (contestdir (oj--parent-dir (oj--parent-dir (buffer-file-name)))))
-    (when-let (prevdir (let ((default-directory contestdir))
-                         (thread-last (file-expand-wildcards "*")
-                           (cl-remove-if-not #'file-directory-p)
-                           (funcall (lambda (elm) (sort elm #'string<)))
-                           (funcall (lambda (elm)
-                                      (let ((pos (cl-position currenttask elm :test #'string=)))
-                                        (when (<= 1 pos)
-                                          (nth (- pos 1) elm))))))))
-      (when-let (file (thread-last prevdir
-                        (funcall (lambda (elm) (expand-file-name elm contestdir)))
-                        (funcall (lambda (elm) (expand-file-name currentfile elm)))))
-        (when (file-readable-p file)
-          (find-file file))))))
+  (oj--visit-task -1))
 
 (provide 'oj)
 
