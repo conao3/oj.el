@@ -50,47 +50,72 @@
   '((:cort-error user-error (with-temp-buffer (oj-test)))
     (:cort-error user-error (with-temp-buffer (oj-submit)))))
 
-(defun oj-tests--local-test ()
-  "Run a compile and test chain through a real shell and a stub judge."
+(defun oj-tests--local-test (select-sample &optional real-quickrun)
+  "Run a test chain in a real shell, optionally using REAL-QUICKRUN.
+When SELECT-SAMPLE is non-nil, exercise the prefix-argument command path."
   (let* ((root (make-temp-file "oj tests " t))
          (default-directory (file-name-as-directory root))
          (source (expand-file-name "sum's solution.sh" root))
+         (sample (expand-file-name "-a sample's.in" root))
+         (expected-output (expand-file-name "-a sample's.out" root))
          (stub (expand-file-name "oj" root))
          (oj-shell-program (executable-find "sh"))
          (shell-file-name "unused-shell")
          (process-environment (copy-sequence process-environment))
          (oj-test-args '("--judge-command" "judge with spaces"))
-         (quickrun-option-cmd-alist
-          '((:command . "sh") (:exec . ("test -f %s" "%c %s"))))
          (oj-buffer nil)
          shell-buffer)
     (unwind-protect
         (progn
           (with-temp-file source
-            (insert "printf 'stub-runtime-ok\\n'\n"))
+            (insert "read -r value && printf 'result-%s\\n' \"$value\"\n"))
+          (with-temp-file sample (insert "chosen\n"))
+          (with-temp-file expected-output (insert "result-chosen\n"))
           (with-temp-file stub
             (insert "#!/bin/sh\n"
                     "test \"$1\" = test && test \"$4\" = -c && "
                     "test \"$2\" = --judge-command && test \"$3\" = 'judge with spaces' "
-                    "&& test -f ./marker && exec sh -c \"$5\"\n"))
+                    "&& test -f ./marker || exit 1\n"
+                    "runtime=$5\nshift 5\n"
+                    "case $# in\n"
+                    "  0) printf 'all\\n' | sh -c \"$runtime\" ;;\n"
+                    "  3) test \"$1\" = -- || exit 1\n"
+                    "     result=$(sh -c \"$runtime\" < \"$2\") || exit 1\n"
+                    "     test \"$result\" = \"$(cat \"$3\")\" && printf '%s\\n' \"$result\" ;;\n"
+                    "  *) exit 1 ;;\nesac\n"))
           (set-file-modes stub #o700)
           (write-region "" nil (expand-file-name "marker" root) nil 'silent)
           (setenv "PATH" (concat root path-separator (getenv "PATH")))
-          ;; Start the shell elsewhere so the command must change directory.
+          ;; Even after starting in the wrong directory, the test must cd.
           (let ((default-directory temporary-file-directory))
             (save-window-excursion
               (oj-open-shell)
               (setq shell-buffer oj-buffer)
               (with-temp-buffer
                 (setq buffer-file-name source)
-                (oj-test))))
+                (let ((current-prefix-arg (and select-sample '(4))))
+                  (cl-letf (((symbol-function 'read-file-name)
+                             (lambda (&rest _) sample)))
+                    (if real-quickrun
+                        (call-interactively #'oj-test)
+                      (cl-letf (((symbol-function 'oj--quickrun-command-info)
+                                 (lambda (_) nil))
+                                ((symbol-function 'quickrun--extract-template)
+                                 (lambda (&rest _) '("test -f %s" "%c %s")))
+                                ((symbol-function 'quickrun--template-argument)
+                                 (lambda (_info file)
+                                   (list '("%c" . "sh") (cons "%s" file)))))
+                        (call-interactively #'oj-test))))))))
           (let ((process (get-buffer-process shell-buffer))
                 (deadline (+ (float-time) 5))
+                (expected (if select-sample "result-chosen" "result-all"))
                 found)
-            (while (and (not found) (< (float-time) deadline))
+            (while (and (not found) (process-live-p process)
+                        (< (float-time) deadline))
               (accept-process-output process 0.05)
               (with-current-buffer shell-buffer
-                (setq found (string-match-p "stub-runtime-ok\r?$" (buffer-string)))))
+                (setq found (string-match-p (concat expected "\r?$")
+                                            (buffer-string)))))
             (list (car (process-command process)) (not (null found)))))
       (when (buffer-live-p shell-buffer)
         (let ((process (get-buffer-process shell-buffer)))
@@ -99,7 +124,48 @@
       (delete-directory root t))))
 
 (cort-deftest oj-local-test
-  '((:equal (oj-tests--local-test) (list (executable-find "sh") t))))
+  '((:equal (oj-tests--local-test nil) (list (executable-find "sh") t))
+    (:equal (oj-tests--local-test t) (list (executable-find "sh") t))))
+
+(cort-deftest oj-selected-sample-validation
+  '((:cort-error user-error (oj-test (expand-file-name "missing.in" temporary-file-directory)))
+    (:equal
+     (let ((file (make-temp-file "oj unmatched " nil ".in")))
+       (unwind-protect
+           (condition-case nil (oj-test file) (user-error 'rejected))
+         (delete-file file)))
+     'rejected)))
+
+(defun oj-tests--save-modified-source ()
+  "Ensure callers can stop instead of testing an older saved version."
+  (let ((file (make-temp-file "oj source " nil ".sh"))
+        (make-backup-files nil)
+        buf)
+    (unwind-protect
+        (progn
+          (setq buf (find-file-noselect file))
+          (with-current-buffer buf
+            (insert "echo updated\n")
+            (let ((refused (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) nil)))
+                             (condition-case nil (oj--source-file t)
+                               (user-error 'rejected)))))
+              (list refused (buffer-modified-p)
+                    (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
+                      (equal (oj--source-file t) file))
+                    (buffer-modified-p)))))
+      (when (buffer-live-p buf) (kill-buffer buf))
+      (delete-file file))))
+
+(cort-deftest oj-save-modified-source
+  '((:equal (oj-tests--save-modified-source) '(rejected t t nil))))
+
+(when (require 'quickrun nil t)
+  (cort-deftest oj-real-quickrun
+    '((:equal
+       (let ((quickrun-option-cmd-alist
+              '((:command . "sh") (:exec . ("test -f %s" "%c %s")))))
+         (oj-tests--local-test nil t))
+       (list (executable-find "sh") t)))))
 
 (cort-deftest oj-prepare-workspace
   '((:equal
@@ -117,6 +183,130 @@
                    (string-suffix-p (shell-quote-argument "a b.toml") (car scripts))))
          (delete-directory root t)))
      '("codeforces/1349_A" t 1 t))))
+
+
+(cort-deftest oj-workspace-url-mapping
+  '((:equal
+     (mapcar #'oj--url-to-dirs
+             '("https://AtCoder.jp/contests/abc167/tasks/abc167_a?lang=en#statement"
+               "https://atcoder.jp/contests/abc167/"
+               "https://atcoder.jp/contests/abc167/standings"
+               "https://codeforces.com/contest/1349/problem/A?locale=en"
+               "https://codeforces.com/contest/1349/"
+               "https://codeforces.com/problemset/problem/1349/A#example"
+               "https://www.hackerrank.com/contests/projecteuler/challenges/euler254/problem"
+               "https://www.hackerrank.com/challenges/example/problem"
+               "https://onlinejudge.u-aizu.ac.jp/courses/lesson/2/ITP1/1/ITP1_1_A"
+               "http://judge.u-aizu.ac.jp/onlinejudge/description.jsp?lang=en&id=ITP1_8_C"
+               "http://judge.u-aizu.ac.jp/onlinejudge/description.jsp"
+               "http://golf.shinh.org/p.rb?hello+world"
+               "http://poj.org/problem?id=1000&lang=en"
+               "https://open.kattis.com/problems/hello/statistics"
+               "https://csacademy.com/contest/archive/task/gcd/"
+               "https://www.topcoder.com/challenges/30125517"
+               "https://toph.co/p/count-the-chaos"
+               "https://www.codechef.com/problems/TREEMX"
+               "https://www.spoj.com/problems/TEST/"
+               "https://yukicoder.me/contests/262"
+               "https://yukicoder.me/problems/no/1046"
+               "https://judge.yosupo.jp/problem/aplusb"
+               "https://atcoder.jp.example.invalid/contests/abc167"
+               "https://example.invalid/https://atcoder.jp/contests/abc167"))
+     '(("atcoder" "abc167" "abc167_a")
+       ("atcoder" "abc167") ("atcoder" "abc167")
+       ("codeforces" "1349_A") ("codeforces" "1349") ("codeforces" "1349_A")
+       ("hackerrank" "projecteuler_euler254") ("hackerrank" "example")
+       ("aizu" "ITP1_1_A") ("aizu" "ITP1_8_C") ("aizu" "1000")
+       ("anrchy-golf" "hello_world") ("poj" "1000") ("kattis" "hello")
+       ("cs-academy" "gcd") ("topcoder" "30125517") ("toph" "count-the-chaos")
+       ("codechef" "TREEMX") ("soj" "TEST") ("yukicoder" "262")
+       ("yukicoder" "1046") ("library-checker" "aplusb") ("test") ("test")))
+    (:equal
+     (mapcar (lambda (name) (oj--url-to-dirs (oj--shortname-to-url name 'atcoder)))
+             '("abc167" "abc167/a"))
+     '(("atcoder" "abc167") ("atcoder" "abc167" "abc167_a")))
+    (:cort-error user-error (oj--url-to-dirs "https://user@atcoder.jp/contests/a"))
+    (:cort-error user-error (oj--url-to-dirs "https:///contests/a"))
+    (:cort-error user-error (oj--url-to-dirs "https://atcoder.jp/contests/../tasks/a"))
+    (:cort-error user-error (oj--url-to-dirs "https://atcoder.jp/contests/a/tasks/%2e%2E"))
+    (:cort-error user-error (oj--url-to-dirs "https://atcoder.jp/contests/a/tasks/a%2fb"))
+    (:cort-error user-error (oj--shortname-to-url "1349/A?x=1"))
+    (:cort-error user-error (oj--shortname-to-url "1349//A"))))
+
+(defun oj-tests--workspace-containment ()
+  "Reject workspaces escaping through existing directory symlinks."
+  (let* ((root (make-temp-file "oj workspaces " t))
+         (oj-home-dir (expand-file-name "work" root))
+         (outside (expand-file-name "outside" root))
+         (inside (expand-file-name "inside" oj-home-dir)))
+    (unwind-protect
+        (progn
+          (make-directory outside)
+          (make-directory inside t)
+          (make-symbolic-link outside (expand-file-name "codeforces" oj-home-dir))
+          (make-symbolic-link inside (expand-file-name "atcoder" oj-home-dir))
+          (cl-letf (((symbol-function 'oj--exec-script)
+                     (lambda (_) (error "Should not start a shell"))))
+            (list (condition-case nil (oj-prepare "1349/A") (user-error 'rejected))
+                  (file-exists-p (expand-file-name "1349_A" outside))
+                  (equal (oj--workspace-directory "atcoder/abc167")
+                         (expand-file-name "atcoder/abc167" oj-home-dir))
+                  (equal (oj--workspace-directory "") oj-home-dir))))
+      (delete-directory root t))))
+
+(cort-deftest oj-workspace-containment
+  '((:equal (oj-tests--workspace-containment) '(rejected nil t t))))
+
+(defun oj-tests--shell-restart ()
+  "Verify shell reuse and restart from a deleted source directory."
+  (let* ((oj-shell-program (executable-find "sh"))
+         (oj-buffer nil)
+         (missing (make-temp-file "oj missing " t))
+         first second)
+    (unwind-protect
+        (save-window-excursion
+          (let ((default-directory (file-name-as-directory missing)))
+            (oj-open-shell)
+            (setq first (get-buffer-process oj-buffer))
+            (oj-open-shell)
+            (let ((reused (eq first (get-buffer-process oj-buffer))))
+              (delete-process first)
+              (delete-directory missing)
+              (oj-open-shell)
+              (setq second (get-buffer-process oj-buffer))
+              (list reused
+                    (and (process-live-p second) (not (eq first second)))
+                    (equal (with-current-buffer oj-buffer default-directory)
+                           (expand-file-name "~/"))))))
+      (when (process-live-p second) (delete-process second))
+      (when (process-live-p first) (delete-process first))
+      (when (buffer-live-p oj-buffer) (kill-buffer oj-buffer))
+      (when (file-directory-p missing) (delete-directory missing)))))
+
+(cort-deftest oj-shell-restart
+  '((:equal (oj-tests--shell-restart) '(t t t))))
+
+(defun oj-tests--navigation (layout)
+  "Visit existing adjacent solutions under LAYOUT without changing it."
+  (let* ((root (make-temp-file "oj navigation " t))
+         (one (expand-file-name (concat (nth 0 layout) "/main.sh") root))
+         (two (expand-file-name (concat (nth 1 layout) "/main.sh") root))
+         visited)
+    (unwind-protect
+        (progn
+          (dolist (file (list one two))
+            (make-directory (file-name-directory file) t)
+            (write-region "" nil file nil 'silent))
+          (cl-letf (((symbol-function 'find-file) (lambda (path) (push path visited))))
+            (with-temp-buffer (setq buffer-file-name one) (oj-next))
+            (with-temp-buffer (setq buffer-file-name two) (oj-prev))
+            (equal visited (list one two))))
+      (delete-directory root t))))
+
+(cort-deftest oj-existing-workspace-navigation
+  '((:equal (oj-tests--navigation '("atcoder/abc167/abc167_a" "atcoder/abc167/abc167_b")) t)
+    (:equal (oj-tests--navigation '("codeforces/1349/A" "codeforces/1349/B")) t)
+    (:equal (oj-tests--navigation '("codeforces/1349_A" "codeforces/1349_B")) t)))
 
 
 ;; Local Variables:

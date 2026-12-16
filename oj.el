@@ -32,9 +32,10 @@
 
 (require 'cl-lib)
 (require 'comint)
-(require 'quickrun)
 (require 'format-spec)
 (require 'subr-x)
+(require 'url-parse)
+(require 'url-util)
 
 (defgroup oj nil
   "Competitive programming tools client."
@@ -287,6 +288,11 @@ NOTE: online-judge symbol MUST NOT include slash (\"/\").")
 (defvar oj-buffer nil
   "Current shell buffer for `oj' commands.")
 
+(declare-function quickrun--command-key "quickrun" (src))
+(declare-function quickrun--command-info "quickrun" (lang))
+(declare-function quickrun--template-argument "quickrun" (cmd-info src))
+(declare-function quickrun--extract-template "quickrun" (key cmd-info &optional take-list))
+
 ;; Quickrun 2.2 used a slash in the names of these helpers.
 (declare-function quickrun/command-key "quickrun" (src))
 (declare-function quickrun/command-info "quickrun" (lang))
@@ -294,27 +300,38 @@ NOTE: online-judge symbol MUST NOT include slash (\"/\").")
 (declare-function quickrun/extract-template "quickrun" (key cmd-info &optional take-list))
 
 (defun oj--exec-script (script)
-  "Send SCRIPT to the `oj' shell."
+  "Send SCRIPT to the live `oj' shell."
   (oj-open-shell)
-  (comint-send-string oj-buffer (concat script "\n")))
+  (let ((process (get-buffer-process oj-buffer)))
+    (unless (process-live-p process)
+      (user-error "The oj shell is not running"))
+    (comint-send-string process (concat script "\n"))))
 
 (defun oj--shell-command (&rest args)
   "Build a shell command from literal ARGS."
-  (mapconcat #'shell-quote-argument args " "))
+  (let ((shell-file-name oj-shell-program))
+    (mapconcat #'shell-quote-argument args " ")))
 
 (defun oj--join-scripts (&rest scripts)
   "Join all SCRIPTS with \" && \"."
   (string-join scripts " && "))
 
-(defun oj--source-file ()
-  "Return the visited local source file or signal a user error."
+(defun oj--source-file (&optional save)
+  "Return the visited local source file or signal a user error.
+When SAVE is non-nil, offer to save changes before using the file."
   (unless (and buffer-file-name (not (file-remote-p buffer-file-name))
                (file-regular-p buffer-file-name))
     (user-error "Visit a saved local solution file first"))
+  (when (and save (buffer-modified-p))
+    (unless (y-or-n-p "Save the solution first? ")
+      (user-error "Save the solution before running this command"))
+    (save-buffer))
   buffer-file-name)
 
 (defun oj--quickrun-command-info (file)
   "Return Quickrun's command definition for FILE."
+  (unless (require 'quickrun nil t)
+    (user-error "Install the Quickrun package to use this command"))
   (let ((key (if (fboundp 'quickrun--command-key)
                  (quickrun--command-key file)
                (quickrun/command-key file))))
@@ -324,7 +341,8 @@ NOTE: online-judge symbol MUST NOT include slash (\"/\").")
 
 (defun oj--test-commands (file)
   "Return expanded Quickrun commands for FILE."
-  (let* ((info (oj--quickrun-command-info file))
+  (let* ((shell-file-name oj-shell-program)
+         (info (oj--quickrun-command-info file))
          (templates (if (fboundp 'quickrun--extract-template)
                         (quickrun--extract-template :exec info t)
                       (quickrun/extract-template :exec info t)))
@@ -341,110 +359,85 @@ NOTE: online-judge symbol MUST NOT include slash (\"/\").")
                       args)))
     (mapcar (lambda (template) (format-spec template spec)) templates)))
 
+(defun oj--safe-component-p (component)
+  "Return non-nil if COMPONENT can be used as a workspace name."
+  (let ((decoded (url-unhex-string component)))
+    (and (not (member decoded '("" "." "..")))
+         (not (string-match-p "[/\\\\[:cntrl:]]" decoded)))))
+
+(defun oj--web-url (url)
+  "Parse URL as an absolute HTTP(S) URL with no user information."
+  (let ((parsed (ignore-errors (url-generic-parse-url url))))
+    (unless (and parsed (member (url-type parsed) '("http" "https"))
+                 (not (string-empty-p (or (url-host parsed) "")))
+                 (not (url-user parsed)) (not (url-password parsed))
+                 (not (string-match-p "[[:space:][:cntrl:]\\\\]" url)))
+      (user-error "Expected an absolute HTTP(S) URL without user information"))
+    parsed))
+
+(defun oj--web-url-p (value)
+  "Return non-nil if VALUE begins with an HTTP(S) URL scheme."
+  (let ((case-fold-search t))
+    (string-match-p "\\`https?://" value)))
+
+(defun oj--query-id (query)
+  "Return the raw value of the first id parameter in QUERY."
+  (when-let* ((field (cl-find-if (lambda (arg) (string-prefix-p "id=" arg))
+                               (split-string (or query "") "&"))))
+    (substring field 3)))
+
 (defun oj--url-to-dirs (url)
-  "Detect suitable dirs from URL."
-  (or
-   ;; http://judge.u-aizu.ac.jp/onlinejudge/description.jsp?id=ITP1_8_C
-   ;; http://judge.u-aizu.ac.jp/onlinejudge/description.jsp
-   (and (string-match
-         "http://judge.u-aizu.ac.jp/onlinejudge/description.jsp\\?id=\\([^/]+\\)" url)
-        `("aizu" ,(match-string 1 url)))
-   (and (string-match
-         "http://judge.u-aizu.ac.jp/onlinejudge/description.jsp" url)
-        `("aizu" "1000"))
-
-   ;; https://onlinejudge.u-aizu.ac.jp/courses/lesson/2/ITP1/1/ITP1_1_A
-   (and (string-match
-         "https://onlinejudge.u-aizu.ac.jp/courses/[^/]*/[^/]*/[^/]*/[^/]*/\\([^/]+\\)/?" url)
-        `("aizu" ,(match-string 1 url)))
-
-   ;; http://golf.shinh.org/p.rb?hello+world
-   (and (string-match
-         "http://golf.shinh.org/p.rb\\?\\([^/]+\\)" url)
-        `("anrchy-golf" ,(replace-regexp-in-string "\\+" "_" (match-string 1 url))))
-
-   ;; https://atcoder.jp/contests/abc167/tasks/abc167_a
-   ;; https://atcoder.jp/contests/abc167
-   (and (string-match
-         "https://atcoder.jp/contests/\\([^/]+\\)/tasks/\\([^/]+\\)/?" url)
-        `("atcoder" ,(match-string 1 url) ,(match-string 2 url)))
-   (and (string-match
-         "https://atcoder.jp/contests/\\([^/]+\\)/?" url)
-        `("atcoder" ,(match-string 1 url)))
-
-   ;; https://codeforces.com/contest/1349/problem/A
-   (and (string-match
-         "https://codeforces.com/contest/\\([^/]+\\)/problem/\\([^/]+\\)/?" url)
-        `("codeforces" ,(format "%s_%s" (match-string 1 url) (match-string 2 url))))
-   (and (string-match
-         "https://codeforces.com/contest/\\([^/]+\\)/?" url)
-        `("codeforces" ,(match-string 1 url)))
-
-   ;; https://csacademy.com/contest/interview-archive/task/3-divisible-pairs/
-   ;; https://csacademy.com/contest/archive/task/gcd/
-   (and (string-match
-         "https://csacademy.com/contest/[^/]+/task/\\([^/]+\\)/?" url)
-        `("cs-academy" ,(match-string 1 url)))
-
-   ;; https://www.hackerrank.com/challenges/c-tutorial-basic-data-types
-   ;; https://www.hackerrank.com/challenges/c-tutorial-basic-data-types/problem
-   ;; https://www.hackerrank.com/contests/projecteuler/challenges/euler254/problem
-   (and (string-match
-         "https://www.hackerrank.com/challenges/\\([^/]+\\)/?\\(problem\\)?" url)
-        `("hackerrank" ,(match-string 1 url)))
-   (and (string-match
-         "https://www.hackerrank.com/contests/\\([^/]+\\)/challenges/\\([^/]+\\)/?\\(problem\\)?" url)
-        `("hackerrank" ,(format "%s_%s" (match-string 1 url) (match-string 2 url))))
-   (and (string-match
-         "https://www.hackerrank.com/contests/\\([^/]+\\)/?" url)
-        `("hackerrank" ,(match-string 1 url)))
-
-   ;; https://open.kattis.com/problems/hello
-   (and (string-match
-         "https://open.kattis.com/problems/\\([^/]+\\)/?" url)
-        `("kattis" ,(match-string 1 url)))
-
-   ;; http://poj.org/problem?id=1000
-   (and (string-match
-         "http://poj.org/problem\\?id=\\([^/]+\\)" url)
-        `("poj" ,(match-string 1 url)))
-
-   ;; https://www.topcoder.com/challenges/30125517
-   (and (string-match
-         "https://www.topcoder.com/challenges/\\([^/]+\\)/?" url)
-        `("topcoder" ,(match-string 1 url)))
-
-   ;; https://toph.co/p/count-the-chaos
-   (and (string-match
-         "https://toph.co/p/\\([^/]+\\)/?" url)
-        `("toph" ,(match-string 1 url)))
-
-   ;; https://www.codechef.com/problems/TREEMX
-   (and (string-match
-         "https://www.codechef.com/problems/\\([^/]+\\)/?" url)
-        `("codechef" ,(match-string 1 url)))
-
-   ;; https://www.spoj.com/problems/TEST/
-   ;; https://www.spoj.com/problems/PRIME1/
-   (and (string-match
-         "https://www.spoj.com/problems/\\([^/]+\\)/?" url)
-        `("soj" ,(match-string 1 url)))
-
-   ;; https://yukicoder.me/contests/262
-   ;; https://yukicoder.me/problems/no/1046
-   (and (string-match
-         "https://yukicoder.me/contests/\\([^/]+\\)/?" url)
-        `("yukicoder" ,(match-string 1 url)))
-   (and (string-match
-         "https://yukicoder.me/problems/no/\\([^/]+\\)/?" url)
-        `("yukicoder" ,(match-string 1 url)))
-
-   ;; https://judge.yosupo.jp/problem/aplusb
-   (and (string-match
-         "https://judge.yosupo.jp/problem/\\([^/]+\\)/?" url)
-        `("library-checker" ,(match-string 1 url)))
-
-   `("test")))
+  "Return workspace components for URL, or (\"test\") for an unknown route.
+Keep the established workspace names and leave encoded IDs unchanged."
+  (let* ((parsed (oj--web-url url))
+         (filename (url-filename parsed))
+         (query-start (string-match-p "\\?" filename))
+         (query (and query-start (substring filename (1+ query-start))))
+         (path (substring filename 0 query-start))
+         (segments (split-string (string-remove-suffix
+                                  "/" (string-remove-prefix "/" path))
+                                 "/" nil))
+         (dirs
+          (pcase (cons (downcase (url-host parsed)) segments)
+            (`("judge.u-aizu.ac.jp" "onlinejudge" "description.jsp")
+             (list "aizu" (or (oj--query-id query) "1000")))
+            (`("onlinejudge.u-aizu.ac.jp" "courses" ,_ ,_ ,_ ,_ ,id . ,_)
+             (list "aizu" id))
+            (`("golf.shinh.org" "p.rb")
+             (when query
+               (list "anrchy-golf" (replace-regexp-in-string "\\+" "_" query))))
+            (`("atcoder.jp" "contests" ,contest "tasks" ,task . ,_)
+             (list "atcoder" contest task))
+            (`("atcoder.jp" "contests" ,contest . ,_)
+             (list "atcoder" contest))
+            ((or `("codeforces.com" "contest" ,contest "problem" ,task . ,_)
+                 `("codeforces.com" "problemset" "problem" ,contest ,task))
+             (list "codeforces" (concat contest "_" task)))
+            (`("codeforces.com" "contest" ,contest . ,_)
+             (list "codeforces" contest))
+            (`("csacademy.com" "contest" ,_ "task" ,id . ,_)
+             (list "cs-academy" id))
+            (`("www.hackerrank.com" "challenges" ,id . ,_)
+             (list "hackerrank" id))
+            (`("www.hackerrank.com" "contests" ,contest "challenges" ,id . ,_)
+             (list "hackerrank" (concat contest "_" id)))
+            (`("www.hackerrank.com" "contests" ,contest . ,_)
+             (list "hackerrank" contest))
+            (`("open.kattis.com" "problems" ,id . ,_) (list "kattis" id))
+            (`("poj.org" "problem")
+             (when-let* ((id (oj--query-id query))) (list "poj" id)))
+            (`("www.topcoder.com" "challenges" ,id . ,_) (list "topcoder" id))
+            (`("toph.co" "p" ,id . ,_) (list "toph" id))
+            (`("www.codechef.com" "problems" ,id . ,_) (list "codechef" id))
+            (`("www.spoj.com" "problems" ,id . ,_) (list "soj" id))
+            ((or `("yukicoder.me" "contests" ,id . ,_)
+                 `("yukicoder.me" "problems" "no" ,id . ,_))
+             (list "yukicoder" id))
+            (`("judge.yosupo.jp" "problem" ,id . ,_) (list "library-checker" id)))))
+    (when (and dirs (not (and (cl-every #'oj--safe-component-p segments)
+                             (cl-every #'oj--safe-component-p dirs))))
+      (user-error "URL contains an invalid workspace path"))
+    (or dirs '("test"))))
 
 (defun oj--shortname-to-url (shortname &optional judge)
   "Convert SHORTNAME to URL for JUDGE.
@@ -461,7 +454,8 @@ NOTE: online-judge symbol MUST NOT include slash (\"/\").")
                    (_ judge*)))
          (args (split-string shortname "/")))
     (unless (and (assq judge* oj-online-judges)
-                 (not (cl-intersection args '("" "." "..") :test #'equal)))
+                 (cl-every #'oj--safe-component-p args)
+                 (not (string-match-p "[[:space:]?#&]" shortname)))
       (user-error "Invalid shortcode %s for %s" shortname judge*))
     (cl-case (length args)
       (1
@@ -481,6 +475,20 @@ NOTE: online-judge symbol MUST NOT include slash (\"/\").")
          (otherwise
           (user-error "Slash input (%s) for %s is not supported" shortname judge*))))
       (otherwise (user-error "Invalid shortcode %s" shortname)))))
+
+(defun oj--workspace-directory (relative)
+  "Expand RELATIVE under the local `oj-home-dir', rejecting escapes."
+  (let* ((root (expand-file-name oj-home-dir))
+         (dir (expand-file-name relative root)))
+    (when (or (file-name-absolute-p relative)
+              (file-remote-p root)
+              (file-remote-p dir))
+      (user-error "Workspace must be inside a local oj-home-dir"))
+    (let ((true-root (file-name-as-directory (file-truename root)))
+          (true-dir (file-name-as-directory (file-truename dir))))
+      (unless (string-prefix-p true-root true-dir (file-name-case-insensitive-p root))
+        (user-error "Workspace must be inside oj-home-dir"))
+      dir)))
 
 (defun oj--parent-dir (path)
   "Return the parent directory to PATH."
@@ -510,30 +518,34 @@ NOTE: online-judge symbol MUST NOT include slash (\"/\").")
 
 ;;;###autoload
 (defun oj-open-shell ()
-  "Display the interactive shell used by `oj'."
+  "Display the interactive shell used by `oj', starting it if needed."
   (interactive)
-  (setq oj-buffer (get-buffer-create (format "*oj - %s*" oj-shell-program)))
-  (unless (process-live-p (get-buffer-process oj-buffer))
-    (make-comint-in-buffer "oj" oj-buffer oj-shell-program)
-    (with-current-buffer oj-buffer
-      (setq-local comint-process-echoes t)))
-  (display-buffer oj-buffer))
+  (let ((directory (if (and (not (file-remote-p default-directory))
+                            (file-directory-p default-directory))
+                       default-directory
+                     (expand-file-name "~/"))))
+    (setq oj-buffer (get-buffer-create (format "*oj - %s*" oj-shell-program)))
+    (unless (process-live-p (get-buffer-process oj-buffer))
+      (with-current-buffer oj-buffer
+        (setq default-directory directory)
+        (make-comint-in-buffer "oj" oj-buffer oj-shell-program)
+        (setq-local comint-process-echoes t)))
+    (display-buffer oj-buffer)))
 
 ;;;###autoload
 (defun oj-open-home-dir (&optional contest)
-  "Open `oj-home-dir'/CONTEST."
+  "Open the workspace CONTEST under `oj-home-dir'."
   (interactive)
-  (let ((dir (expand-file-name (or contest "") oj-home-dir)))
-    (unless (file-directory-p dir)
-      (make-directory dir t))
+  (let ((dir (oj--workspace-directory (or contest ""))))
+    (make-directory dir t)
     (dired dir)))
 
 ;;;###autoload
 (defun oj-login (name)
   "Log in to the online judge identified by NAME or a full URL."
   (interactive (list (completing-read "Login for: " oj-online-judges)))
-  (let ((url (if (string-match-p "\\`https?://" name)
-                 name
+  (let ((url (if (oj--web-url-p name)
+                 (progn (oj--web-url name) name)
                (alist-get 'url (alist-get (intern-soft name) oj-online-judges)))))
     (unless url
       (user-error "Unknown online judge: %s" name))
@@ -545,25 +557,48 @@ NOTE: online-judge symbol MUST NOT include slash (\"/\").")
   (interactive
    (list (read-string
           (format "Contest shortcode or URL (judge: %s): " oj-default-online-judge))))
-  (let* ((url (if (string-match-p "\\`https?://" name)
+  (let* ((url (if (oj--web-url-p name)
                   name
                 (oj--shortname-to-url name)))
          (dirs (oj--url-to-dirs url))
          (contestdir (string-join dirs "/"))
-         (path (expand-file-name contestdir oj-home-dir)))
-    (when (cl-intersection dirs '("." "..") :test #'equal)
-      (user-error "Invalid workspace path for %s" url))
+         (path (oj--workspace-directory contestdir)))
     (make-directory path t)
     (oj--exec-script
      (oj--join-scripts (oj--shell-command "cd" path)
                        (apply #'oj--shell-command "oj-prepare" url oj-prepare-args)))
     (oj-open-home-dir contestdir)))
 
+(defun oj--sample-files (file)
+  "Return the readable local input and expected output paths for FILE."
+  (let* ((input (expand-file-name file))
+         (output (concat (file-name-sans-extension input) ".out")))
+    (unless (and (not (file-remote-p input)) (string-suffix-p ".in" input)
+                 (file-regular-p input) (file-readable-p input))
+      (user-error "Choose a readable local .in file"))
+    (unless (and (file-regular-p output) (file-readable-p output))
+      (user-error "No readable matching .out file for %s" (file-name-nondirectory input)))
+    (list input output)))
+
+(defun oj--read-sample-file ()
+  "Read a sample test input for the current solution."
+  (let* ((source (oj--source-file))
+         (directory (file-name-directory source))
+         (test-directory (expand-file-name "test/" directory)))
+    (read-file-name "Test input file: "
+                    (if (file-directory-p test-directory)
+                        test-directory
+                      directory)
+                    nil t)))
+
 ;;;###autoload
-(defun oj-test ()
-  "Compile the current solution if needed and run its sample tests."
-  (interactive)
-  (let* ((file (oj--source-file))
+(defun oj-test (&optional sample)
+  "Compile the current solution if needed and run its sample tests.
+With a prefix argument, prompt for one .in file and test only that SAMPLE
+against the matching .out file."
+  (interactive (list (when current-prefix-arg (oj--read-sample-file))))
+  (let* ((sample-paths (and sample (oj--sample-files sample)))
+         (file (oj--source-file t))
          (commands (catch 'quickrun (oj--test-commands file))))
     (when (stringp commands)
       (user-error "Quickrun: %s" commands))
@@ -575,13 +610,15 @@ NOTE: online-judge symbol MUST NOT include slash (\"/\").")
               (oj--shell-command "cd" (file-name-directory file))
               (append (butlast commands)
                       (list (apply #'oj--shell-command "oj" "test"
-                                   (append oj-test-args (list "-c" runtime))))))))))
+                                   (append oj-test-args (list "-c" runtime)
+                                           (when sample-paths
+                                             (cons "--" sample-paths)))))))))))
 
 ;;;###autoload
 (defun oj-submit ()
   "Submit the current solution file."
   (interactive)
-  (let* ((file (oj--source-file))
+  (let* ((file (oj--source-file t))
          (info (catch 'quickrun (oj--quickrun-command-info file)))
          (compiler (alist-get :command (and (listp info) info))))
     (when (stringp info)

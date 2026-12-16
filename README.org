@@ -70,51 +70,41 @@ Now support below online judges and feature.
 #+end_src
 
 * Usage
-** oj-install-package
-This package requires [[https://github.com/online-judge-tools/oj][oj]], [[https://github.com/online-judge-tools/template-generator][oj-template]], [[https://github.com/SeleniumHQ/selenium][selenium]].
+** oj-install-packages
+Install [[https://github.com/online-judge-tools/oj][online-judge-tools]] and
+[[https://github.com/online-judge-tools/template-generator][online-judge-template-generator]]
+so that Emacs can find the =oj= and =oj-prepare= executables. You can use
+=M-x oj-install-packages= or install them yourself with =pip3=. The
+installer also installs Selenium for browser-based logins.
 
-You can install these tools via =M-x oj-install-packages=.
-
-#+begin_src emacs-lisp
-  (defun oj-install-packages ()
-    "Install `oj', `oj-template', `selenium' pip package via `pip3'."
-    (interactive)
-    (unless (yes-or-no-p "Install `oj', `oj-template', `selenium' via pip3?")
-      (error "Abort install"))
-    (dolist (elm '(("oj" . "online-judge-tools")
-                   ("oj-template" . "online-judge-template-generator")
-                   ("selenium" . "selenium")))
-      (unless (executable-find (car elm))
-        (unless (executable-find "python3")
-          (error "Missing `python3'.  Please ensure Emacs's PATH and the installing"))
-        (unless (executable-find "pip3")
-          (error "Missing `pip3'.  Please ensure Emacs's PATH and the installing"))
-        (oj--exec-script (format "pip3 install %s" (cdr elm))))))
-#+end_src
-
-But if you want to install via this funciton, you can install them by your command-line shell.
-
-#+begin_src shell
-  pip3 install online-judge-tools
-  pip3 install online-judge-template-generator
-  pip3 install selenium
-#+end_src
-
-And then, make sure that the Emacs's =PATH= is set up properly.
-=M-! which oj= returns some path to =oj= executable, your Emacs can use it.
-If you get no output, please see [[https://emacs.stackexchange.com/questions/550/exec-path-and-path][Q&A]] or consider to use [[https://github.com/purcell/exec-path-from-shell][exec-path-from-shell]].
+Use =M-! command -v oj= to check whether Emacs can find =oj=. If there is
+no output, check the =PATH= inherited by Emacs. Use =M-x oj-open-shell=
+to inspect the shell and see its command output.
 
 ** oj-prepare
-=M-x oj-prepare= is first step to use this package.
+=M-x oj-prepare= downloads samples and generates templates in
+=oj-home-dir=. Enter a contest or problem URL, or use a shortcode for
+=oj-default-online-judge=:
 
-This command accept below format.
-- Problem URL: https://codeforces.com/contest/1349/problem/A
 - Contest URL: https://codeforces.com/contest/1349/
-- Problem shortcode (for =oj-defualt-online-judge=): 1349/A
-- Contest shortcode (for =oj-default-online-judge=): 1349
+- Problem URL: https://codeforces.com/contest/1349/problem/A
+- Problemset URL: https://codeforces.com/problemset/problem/1349/A
+- Codeforces contest shortcode: =1349=
+- Codeforces problem shortcode: =1349/A=
+- AtCoder problem shortcode: =abc167/a= (when the default judge is AtCoder)
+
+Both Codeforces problem URLs use =codeforces/1349_A=. Preparing the
+contest uses =codeforces/1349=, which can contain individual task
+folders such as =A=. AtCoder tasks keep the
+=atcoder/abc167/abc167_a= layout. Query parameters such as =lang= and
+URL fragments do not change these workspace names. An unrecognized
+judge URL uses the existing =test= fallback; the external tool
+determines whether it can prepare that URL.
 
 ** Edit your code
-Template files are generated in =oj-home-dir=, open file and edit it.
+Open a generated solution file in =oj-home-dir= and edit it.
+Use =M-x oj-next= or =M-x oj-prev= to open the same solution filename
+in the next or previous task directory.
 #+begin_src shell
   $ tree codeforces/
   codeforces/
@@ -189,9 +179,14 @@ Template files are generated in =oj-home-dir=, open file and edit it.
 #+end_src
 
 ** oj-test
-=M-x oj-test= do =compile= and =test= your code.
+=M-x oj-test= compiles the current solution if needed and runs all
+available samples. To run just one sample, use =C-u M-x oj-test= and
+select its =.in= file (for example, =test/sample-2.in=). The matching
+=.out= file must be beside it. Both commands run locally and need no
+judge login.
 
-If your code pass testcases, get below output in =*oj*= buffer.
+Tests and submissions read the saved solution, so Emacs asks you to
+save any changes first. Look for the results in the =*oj - SHELL*= buffer:
 
 #+begin_src shell
   [*] 3 cases found
@@ -223,7 +218,7 @@ commands.
 
 * Customize
 ** Variables
-- oj-shell-program :: A path to shell executable used =*oj*= buffer.  (default =shell-file-name= (=bash= or some customized shell))
+- oj-shell-program :: The shell executable used by the =*oj - SHELL*= buffer. Defaults to =shell-file-name=.
 - oj-home-dir :: A path for generate files.  (default ="~/.emacs.d/oj/"=)
 - oj-default-online-judge :: A online-judge used for guessing.  (default ='codeforces=)
 - oj-compiler-c :: Compiler name to submit for C/C++.  (default =gcc=)
