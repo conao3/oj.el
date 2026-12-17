@@ -53,6 +53,22 @@
   :group 'oj
   :type 'directory)
 
+(defcustom oj-package-specs
+  '(("oj" . "git+https://github.com/online-judge-tools/oj@v12.0.0")
+    ("oj-prepare" . "online-judge-template-generator"))
+  "Alist of (EXECUTABLE . SPEC) installed by `oj-install-packages'.
+Each SPEC is passed to `pipx install' when EXECUTABLE is missing."
+  :group 'oj
+  :type '(alist :key-type (string :tag "Executable")
+                :value-type (string :tag "pipx package spec")))
+
+(defcustom oj-test-time-limit nil
+  "Time limit in seconds passed to `oj test' via `-t'.
+When nil, no `-t' flag is added unless specified in `oj-test-args'."
+  :group 'oj
+  :type '(choice (const :tag "No time limit" nil)
+                 (number :tag "Seconds")))
+
 (defcustom oj-compiler-c "gcc"
   "Compiler name to submit for C/C++."
   :group 'oj
@@ -493,6 +509,33 @@ Keep the established workspace names and leave encoded IDs unchanged."
         (user-error "Workspace must be inside oj-home-dir"))
       dir)))
 
+(defun oj--args-have-option-p (args options)
+  "Return non-nil if ARGS already specifies any option in OPTIONS."
+  (cl-some (lambda (arg)
+             (and (stringp arg)
+                  (cl-some (lambda (opt)
+                             (or (equal arg opt)
+                                 (and (string-prefix-p "--" opt)
+                                      (string-prefix-p (concat opt "=") arg))))
+                           options)))
+           args))
+
+(defun oj--test-time-limit-args ()
+  "Return `-t' arguments derived from `oj-test-time-limit', if any."
+  (when (and oj-test-time-limit
+             (not (oj--args-have-option-p oj-test-args '("-t" "--tle"))))
+    (unless (and (numberp oj-test-time-limit) (> oj-test-time-limit 0))
+      (user-error "Time limit `oj-test-time-limit' must be nil or a positive number"))
+    (list "-t" (number-to-string oj-test-time-limit))))
+
+(defun oj--install-commands ()
+  "Return `pipx install' commands for missing tools in `oj-package-specs'."
+  (let (commands)
+    (dolist (entry oj-package-specs)
+      (unless (executable-find (car entry))
+        (push (oj--shell-command "pipx" "install" (cdr entry)) commands)))
+    (nreverse commands)))
+
 (defun oj--parent-dir (path)
   "Return the parent directory to PATH."
   (let ((dir (directory-file-name (expand-file-name path default-directory))))
@@ -504,20 +547,17 @@ Keep the established workspace names and leave encoded IDs unchanged."
 
 ;;;###autoload
 (defun oj-install-packages ()
-  "Install `oj', `oj-template', `selenium' pip package via `pip3'."
+  "Install missing CLI tools from `oj-package-specs' via `pipx'."
   (interactive)
-  (unless (yes-or-no-p "Install `oj', `oj-template', `selenium' via pip3?")
-    (error "Abort install"))
-  (let (commands)
-    (dolist (elm '(("oj" . "online-judge-tools")
-                 ("oj-template" . "online-judge-template-generator")
-                 ("selenium" . "selenium")))
-      (unless (executable-find (car elm))
-        (push (oj--shell-command "pip3" "install" (cdr elm)) commands)))
-    (when commands
-      (unless (executable-find "pip3")
-        (user-error "Install pip3 and ensure it is on Emacs's PATH"))
-      (oj--exec-script (apply #'oj--join-scripts (nreverse commands))))))
+  (let ((commands (oj--install-commands)))
+    (if (null commands)
+        (message "All oj CLI tools are already installed")
+      (unless (executable-find "pipx")
+        (user-error "Install pipx first (e.g. `brew install pipx' or `pip install --user pipx')"))
+      (let ((script (apply #'oj--join-scripts commands)))
+        (unless (yes-or-no-p (format "Run `%s'? " script))
+          (user-error "Abort install"))
+        (oj--exec-script script)))))
 
 ;;;###autoload
 (defun oj-open-shell ()
@@ -606,7 +646,9 @@ When SAMPLE-PATHS is non-nil, pass those paths to `oj test'."
       (cons (oj--shell-command "cd" (file-name-directory file))
             (append (butlast commands)
                     (list (apply #'oj--shell-command "oj" "test"
-                                 (append oj-test-args (list "-c" runtime)
+                                 (append (oj--test-time-limit-args)
+                                         oj-test-args
+                                         (list "-c" runtime)
                                          (when sample-paths
                                            (cons "--" sample-paths))))))))))
 

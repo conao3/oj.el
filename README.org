@@ -32,8 +32,8 @@ Now support below online judges and feature.
       (aoj2               . ((name . "Aizu Online Judge (Beta)") (url . "https://onlinejudge.u-aizu.ac.jp/courses/")))
       (anrchy-golf        . ((name . "Anarchy Golf")             (url . "http://golf.shinh.org/p.rb?")))
       (atcoder            . ((name . "AtCoder")                  (url . "https://atcoder.jp/contests/")))
-      (codeforces         . ((name . "Codeforces")               (url . "https://codeforces.com/contests/")))
-      (cs-academy         . ((name . "CS Academy")               (url . "https://csacademy.com/contests/")))
+      (codeforces         . ((name . "Codeforces")               (url . "https://codeforces.com/contest/")))
+      (cs-academy         . ((name . "CS Academy")               (url . "https://csacademy.com/contest/")))
       (facebook           . ((name . "Facebook Hacker Cup")      (url . "https://www.facebook.com/hackercup/")))
       (hackerrank         . ((name . "HackerRank")               (url . "https://www.hackerrank.com/challenges/")))
       (hackerrank-contest . ((name . "HackerRank Contest")       (url . "https://www.hackerrank.com/contests/")))
@@ -74,8 +74,12 @@ Now support below online judges and feature.
 Install [[https://github.com/online-judge-tools/oj][online-judge-tools]] and
 [[https://github.com/online-judge-tools/template-generator][online-judge-template-generator]]
 so that Emacs can find the =oj= and =oj-prepare= executables. You can use
-=M-x oj-install-packages= or install them yourself with =pip3=. The
-installer also installs Selenium for browser-based logins.
+=M-x oj-install-packages= (requires =pipx=) or install them yourself:
+
+#+begin_src shell
+  pipx install 'git+https://github.com/online-judge-tools/oj@v12.0.0'
+  pipx install online-judge-template-generator
+#+end_src
 
 Use =M-! command -v oj= to check whether Emacs can find =oj=. If there is
 no output, check the =PATH= inherited by Emacs. Use =M-x oj-open-shell=
@@ -225,6 +229,8 @@ It uses =oj-test-args= and =oj-submit-args= (including =-y= by default).
 ** Variables
 - oj-shell-program :: The shell executable used by the =*oj - SHELL*= buffer. Defaults to =shell-file-name=.
 - oj-home-dir :: A path for generate files.  (default ="~/.emacs.d/oj/"=)
+- oj-package-specs :: Alist of =(EXECUTABLE . SPEC)= entries installed via =pipx= by =oj-install-packages=.
+- oj-test-time-limit :: Time limit in seconds passed to =oj test= via =-t=.  (default =nil=)
 - oj-default-online-judge :: A online-judge used for guessing.  (default ='codeforces=)
 - oj-compiler-c :: Compiler name to submit for C/C++.  (default =gcc=)
 

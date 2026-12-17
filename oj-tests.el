@@ -477,6 +477,82 @@ MODE is `pass', `test-fail', or `compile-fail'."
     (:equal (oj-tests--navigation '("codeforces/1349/A" "codeforces/1349/B")) t)
     (:equal (oj-tests--navigation '("codeforces/1349_A" "codeforces/1349_B")) t)))
 
+(cort-deftest oj-test-time-limit
+  '((:equal (let ((oj-test-time-limit nil) (oj-test-args nil))
+              (oj--test-time-limit-args))
+            nil)
+    (:equal (let ((oj-test-time-limit 2.5) (oj-test-args nil))
+              (oj--test-time-limit-args))
+            '("-t" "2.5"))
+    (:equal (let ((oj-test-time-limit 2) (oj-test-args '("-t" "5")))
+              (oj--test-time-limit-args))
+            nil)
+    (:equal (let ((oj-test-time-limit 2) (oj-test-args '("--tle=5")))
+              (oj--test-time-limit-args))
+            nil)
+    (:cort-error user-error (let ((oj-test-time-limit 0) (oj-test-args nil))
+                              (oj--test-time-limit-args)))
+    (:cort-error user-error (let ((oj-test-time-limit -1) (oj-test-args nil))
+                              (oj--test-time-limit-args)))))
+
+(cort-deftest oj-install-packages
+  '((:equal
+     (let ((oj-shell-program (executable-find "sh"))
+           scripts prompts)
+       (cl-letf (((symbol-function 'executable-find)
+                  (lambda (cmd) (when (equal cmd "pipx") "/usr/bin/pipx")))
+                 ((symbol-function 'yes-or-no-p)
+                  (lambda (prompt) (push prompt prompts) t))
+                 ((symbol-function 'oj--exec-script)
+                  (lambda (script) (push script scripts))))
+         (oj-install-packages)
+         (list (length scripts)
+               (length prompts)
+               (not (null (string-match-p
+                           (regexp-quote
+                            (oj--shell-command
+                             "pipx" "install"
+                             "git+https://github.com/online-judge-tools/oj@v12.0.0"))
+                           (car scripts))))
+               (not (null (string-match-p "pipx install online-judge-template-generator" (car scripts))))
+               (not (null (string-match-p (regexp-quote (car scripts)) (car prompts)))))))
+     '(1 1 t t t))
+    (:equal
+     (let ((oj-shell-program (executable-find "sh"))
+           scripts)
+       (cl-letf (((symbol-function 'executable-find)
+                  (lambda (cmd) (when (member cmd '("pipx" "oj")) (concat "/usr/bin/" cmd))))
+                 ((symbol-function 'yes-or-no-p) (lambda (_) t))
+                 ((symbol-function 'oj--exec-script)
+                  (lambda (script) (push script scripts))))
+         (oj-install-packages)
+         scripts))
+     '("pipx install online-judge-template-generator"))
+    (:equal
+     (let (called)
+       (cl-letf (((symbol-function 'executable-find) (lambda (_) "/usr/bin/tool"))
+                 ((symbol-function 'yes-or-no-p) (lambda (_) (setq called 'prompt) t))
+                 ((symbol-function 'oj--exec-script) (lambda (_) (setq called 'exec))))
+         (oj-install-packages)
+         called))
+     nil)
+    (:equal
+     (let (called)
+       (cl-letf (((symbol-function 'executable-find) (lambda (_) nil))
+                 ((symbol-function 'oj--exec-script) (lambda (_) (setq called t))))
+         (list (condition-case nil (oj-install-packages) (user-error 'missing-pipx))
+               called)))
+     '(missing-pipx nil))
+    (:equal
+     (let (called)
+       (cl-letf (((symbol-function 'executable-find)
+                  (lambda (cmd) (when (equal cmd "pipx") "/usr/bin/pipx")))
+                 ((symbol-function 'yes-or-no-p) (lambda (_) nil))
+                 ((symbol-function 'oj--exec-script) (lambda (_) (setq called t))))
+         (list (condition-case nil (oj-install-packages) (user-error 'aborted))
+               called)))
+     '(aborted nil))))
+
 
 ;; Local Variables:
 ;; indent-tabs-mode: nil
