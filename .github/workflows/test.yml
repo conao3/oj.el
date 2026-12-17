@@ -1,10 +1,18 @@
 name: Main workflow
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         emacs_version:
           - '26.1'
@@ -17,15 +25,15 @@ jobs:
           - '31.1'
           - 'snapshot'
     steps:
-    - uses: actions/checkout@v7.0.1
-    - uses: purcell/setup-emacs@v8.0
-      with:
-        version: ${{ matrix.emacs_version }}
-    - uses: cask/setup-cask@v1.1.0
+      - uses: actions/checkout@v7.0.1
+      - uses: purcell/setup-emacs@v8.0
+        with:
+          version: ${{ matrix.emacs_version }}
+      - uses: cask/setup-cask@v1.1.0
 
-    - name: Lint
-      if: matrix.emacs_version == '31.1'
-      run: make lint
+      - name: Lint
+        if: matrix.emacs_version == '31.1'
+        run: make lint
 
-    - name: Run tests
-      run: make test
+      - name: Run tests
+        run: make test
