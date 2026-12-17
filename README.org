@@ -85,6 +85,20 @@ Use =M-! command -v oj= to check whether Emacs can find =oj=. If there is
 no output, check the =PATH= inherited by Emacs. Use =M-x oj-open-shell=
 to inspect the shell and see its command output.
 
+** oj-login-cookie / oj-login-check
+Judges protected by Cloudflare Turnstile or CAPTCHA (such as AtCoder) do
+not allow password login via =M-x oj-login=. Instead, log in with your
+browser, copy the session cookie value (for AtCoder, =REVEL_SESSION= from
+DevTools → Application → Cookies), and run =M-x oj-login-cookie=.
+
+The value is read with =read-passwd= (excluded from minibuffer history
+and shell logs) and saved in LWP format with mode =0600= to
+=oj-cookie-jar= (default: =cookie.jar= inside =oj-home-dir=). Treat
+session cookies as password-equivalent credentials.
+
+Run =M-x oj-login-check= at any time to verify whether the stored session
+is still valid.
+
 ** oj-prepare
 =M-x oj-prepare= downloads samples and generates templates in
 =oj-home-dir=. Enter a contest or problem URL, or use a shortcode for
@@ -218,7 +232,7 @@ commands.
 
 ** oj-submit
 =M-x oj-submit= submit your code to online judge.
-(The first time, you need =M-x oj-login= per online judges.)
+(The first time, authenticate via =M-x oj-login-cookie= or =M-x oj-login=.)
 
 ** oj-test-submit
 =M-x oj-test-submit= compiles the current solution if needed, runs all
@@ -230,6 +244,8 @@ It uses =oj-test-args= and =oj-submit-args= (including =-y= by default).
 - oj-shell-program :: The shell executable used by the =*oj - SHELL*= buffer. Defaults to =shell-file-name=.
 - oj-home-dir :: A path for generate files.  (default ="~/.emacs.d/oj/"=)
 - oj-package-specs :: Alist of =(EXECUTABLE . SPEC)= entries installed via =pipx= by =oj-install-packages=.
+- oj-cookie-jar :: Path to the LWP cookie jar passed to =oj= and =oj-prepare=.  (default =nil=, meaning =cookie.jar= in =oj-home-dir=; set to ='default= to use =oj='s own jar)
+- oj-cookie-ttl-days :: Expiration lifetime in days for cookies written by =oj-login-cookie=.  (default =180=)
 - oj-test-time-limit :: Time limit in seconds passed to =oj test= via =-t=.  (default =nil=)
 - oj-default-online-judge :: A online-judge used for guessing.  (default ='codeforces=)
 - oj-compiler-c :: Compiler name to submit for C/C++.  (default =gcc=)

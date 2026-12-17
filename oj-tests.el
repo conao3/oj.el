@@ -166,11 +166,13 @@ MODE is `pass', `test-fail', or `compile-fail'."
   (let* ((root (make-temp-file "oj submit " t))
          (source (expand-file-name "sum's solution.sh" root))
          (stub (expand-file-name "oj" root))
+         (jar (expand-file-name "my cookie.jar" root))
          (test-marker (expand-file-name "test-ran" root))
          (submit-marker (expand-file-name "submitted" root))
          (oj-shell-program (executable-find "sh"))
          (shell-file-name "unused-shell")
          (process-environment (copy-sequence process-environment))
+         (oj-cookie-jar jar)
          (oj-test-args '("--tle" "2"))
          (oj-submit-args '("-y" "--no-open"))
          (oj-compiler-c "gcc")
@@ -192,8 +194,10 @@ MODE is `pass', `test-fail', or `compile-fail'."
                     "    out=$(sh -c \"$5\") || exit 1\n"
                     "    test \"$out\" = expected || exit 1\n"
                     "    ;;\n"
-                    "  submit)\n"
-                    "    shift\n"
+                    "  --cookie)\n"
+                    "    test \"$2\" = " (shell-quote-argument jar) " || exit 1\n"
+                    "    test \"$3\" = submit || exit 1\n"
+                    "    shift 3\n"
                     "    printf '%s\\n' \"$@\" > ./submitted\n"
                     "    ;;\n"
                     "  *) exit 1 ;;\n"
@@ -340,6 +344,7 @@ MODE is `pass', `test-fail', or `compile-fail'."
   '((:equal
      (let* ((root (make-temp-file "oj home " t))
             (oj-home-dir (expand-file-name "new contests" root))
+            (oj-cookie-jar nil)
             (oj-prepare-args '("--config-file" "a b.toml"))
             scripts)
        (unwind-protect
@@ -349,9 +354,14 @@ MODE is `pass', `test-fail', or `compile-fail'."
              (list (oj-prepare "1349/A")
                    (file-directory-p (expand-file-name "codeforces/1349_A" oj-home-dir))
                    (length scripts)
+                   (not (null (string-match-p
+                               (regexp-quote
+                                (oj--shell-command
+                                 "-c" (expand-file-name "cookie.jar" oj-home-dir)))
+                               (car scripts))))
                    (string-suffix-p (shell-quote-argument "a b.toml") (car scripts))))
          (delete-directory root t)))
-     '("codeforces/1349_A" t 1 t))))
+     '("codeforces/1349_A" t 1 t t))))
 
 
 (cort-deftest oj-workspace-url-mapping
@@ -552,6 +562,116 @@ MODE is `pass', `test-fail', or `compile-fail'."
          (list (condition-case nil (oj-install-packages) (user-error 'aborted))
                called)))
      '(aborted nil))))
+
+(cort-deftest oj-lwp-cookie-format
+  '((:equal
+     (oj--lwp-upsert-cookie nil "REVEL_SESSION" "abc%3D123" ".atcoder.jp" "/" t "2027-06-15 00:00:00Z")
+     (concat "#LWP-Cookies-2.0\n"
+             "Set-Cookie3: REVEL_SESSION=\"abc%3D123\"; path=\"/\"; domain=\".atcoder.jp\";"
+             " path_spec; domain_dot; secure; expires=\"2027-06-15 00:00:00Z\"; version=0\n"))
+    (:equal
+     (oj--lwp-upsert-cookie nil "session" "a\"b\\c" "example.com" "/app" nil "2027-06-15 00:00:00Z")
+     (concat "#LWP-Cookies-2.0\n"
+             "Set-Cookie3: session=\"a\\\"b\\\\c\"; path=\"/app\"; domain=\"example.com\";"
+             " path_spec; expires=\"2027-06-15 00:00:00Z\"; version=0\n"))
+    (:equal
+     (let* ((first (oj--lwp-upsert-cookie nil "REVEL_SESSION" "old" ".AtCoder.jp" "/" t "2027-01-01 00:00:00Z"))
+            (second (oj--lwp-upsert-cookie first "other" "keep" ".codeforces.com" "/" t "2027-01-01 00:00:00Z"))
+            (third (oj--lwp-upsert-cookie second "REVEL_SESSION" "new" ".atcoder.jp" "/" t "2027-06-15 00:00:00Z")))
+       (split-string third "\n" t))
+     '("#LWP-Cookies-2.0"
+       "Set-Cookie3: REVEL_SESSION=\"new\"; path=\"/\"; domain=\".atcoder.jp\"; path_spec; domain_dot; secure; expires=\"2027-06-15 00:00:00Z\"; version=0"
+       "Set-Cookie3: other=\"keep\"; path=\"/\"; domain=\".codeforces.com\"; path_spec; domain_dot; secure; expires=\"2027-01-01 00:00:00Z\"; version=0"))
+    (:cort-error user-error (oj--lwp-cookie-line "bad name" "val" ".atcoder.jp"))
+    (:cort-error user-error (oj--lwp-cookie-line "REVEL_SESSION" "" ".atcoder.jp"))
+    (:cort-error user-error (oj--lwp-cookie-line "REVEL_SESSION" "a\nb" ".atcoder.jp"))
+    (:cort-error user-error (oj--lwp-cookie-line "REVEL_SESSION" "val" ".."))
+    (:cort-error user-error (oj--lwp-cookie-line "REVEL_SESSION" "val" ".atcoder.jp" "no-slash"))))
+
+(defun oj-tests--login-cookie ()
+  "Verify `oj-login-cookie' writes 0600 LWP jars without leaking secrets."
+  (let* ((root (make-temp-file "oj cookie " t))
+         (oj-home-dir (expand-file-name "work" root))
+         (oj-cookie-jar nil)
+         (secret-one "secret-val-1")
+         (secret-two "secret\"val\\2%3D")
+         messages)
+    (unwind-protect
+        (cl-letf (((symbol-function 'message)
+                   (lambda (fmt &rest args)
+                     (push (apply #'format fmt args) messages))))
+          (let* ((jar (oj-login-cookie "atcoder" "REVEL_SESSION" (concat " " secret-one " ")))
+                 (mode-one (logand (file-modes jar) #o777)))
+            (set-file-modes jar #o644)
+            (oj-login-cookie "atcoder" "REVEL_SESSION" secret-two)
+            (let* ((mode-two (logand (file-modes jar) #o777))
+                   (content (with-temp-buffer
+                              (insert-file-contents jar)
+                              (buffer-string)))
+                   (leaked (cl-some (lambda (msg)
+                                      (or (string-match-p (regexp-quote secret-one) msg)
+                                          (string-match-p (regexp-quote secret-two) msg)))
+                                    messages))
+                   (python-ok
+                    (if (executable-find "python3")
+                        (eql 0 (call-process
+                                "python3" nil nil nil "-c"
+                                "import http.cookiejar, sys; j = http.cookiejar.LWPCookieJar(sys.argv[1]); j.load(ignore_discard=True, ignore_expires=False); cs = list(j); assert len(cs) == 1 and cs[0].name == 'REVEL_SESSION' and cs[0].value == sys.argv[2] and cs[0].domain == '.atcoder.jp' and cs[0].secure"
+                                jar secret-two))
+                      t)))
+              (list (equal jar (expand-file-name "cookie.jar" oj-home-dir))
+                    (= mode-one #o600)
+                    (= mode-two #o600)
+                    (not (string-match-p (regexp-quote secret-one) content))
+                    (not leaked)
+                    python-ok))))
+      (delete-directory root t))))
+
+(cort-deftest oj-login-cookie-and-jar
+  '((:equal (oj-tests--login-cookie) '(t t t t t t))
+    (:equal (let ((oj-cookie-jar 'default)) (oj--oj-global-args)) nil)
+    (:cort-error user-error (let ((oj-cookie-jar 'default))
+                              (oj-login-cookie "atcoder" "REVEL_SESSION" "val")))
+    (:cort-error user-error (let ((oj-cookie-jar "/ssh:host:/tmp/cookie.jar"))
+                              (oj--cookie-jar-path)))
+    (:equal (let ((oj-home-dir temporary-file-directory)
+                  (oj-cookie-jar nil)
+                  (oj-prepare-args '("-c" "/tmp/custom.jar")))
+              (oj--prepare-cookie-args))
+            nil)))
+
+(defun oj-tests--login-check (exit-code)
+  "Verify `oj-login-check' handles EXIT-CODE and passes `--cookie'."
+  (let* ((root (make-temp-file "oj check " t))
+         (stub (expand-file-name "oj" root))
+         (jar (expand-file-name "my cookie.jar" root))
+         (args-file (expand-file-name "args.txt" root))
+         (oj-cookie-jar jar)
+         (exec-path (cons root exec-path))
+         (process-environment (copy-sequence process-environment)))
+    (unwind-protect
+        (progn
+          (with-temp-file stub
+            (insert "#!/bin/sh\n"
+                    "printf '%s\\n' \"$@\" > " (shell-quote-argument args-file) "\n"
+                    (format "exit %d\n" exit-code)))
+          (set-file-modes stub #o700)
+          (setenv "PATH" (concat root path-separator (getenv "PATH")))
+          (let ((ok (oj-login-check "atcoder"))
+                (recorded (with-temp-buffer
+                            (insert-file-contents args-file)
+                            (split-string (buffer-string) "\n" t))))
+            (list ok (equal recorded (list "--cookie" jar "login" "--check"
+                                           "https://atcoder.jp/contests/")))))
+      (delete-directory root t))))
+
+(cort-deftest oj-login-check
+  '((:equal (oj-tests--login-check 0) '(t t))
+    (:equal (oj-tests--login-check 1) '(nil t))
+    (:cort-error user-error (oj-login-check "unknown-judge"))
+    (:cort-error user-error
+                 (cl-letf (((symbol-function 'executable-find) (lambda (_) nil)))
+                   (oj-login-check "atcoder")))))
 
 
 ;; Local Variables:

@@ -62,6 +62,20 @@ Each SPEC is passed to `pipx install' when EXECUTABLE is missing."
   :type '(alist :key-type (string :tag "Executable")
                 :value-type (string :tag "pipx package spec")))
 
+(defcustom oj-cookie-jar nil
+  "Path to the LWP cookie jar used by `oj' and `oj-prepare'.
+When nil, use \"cookie.jar\" inside `oj-home-dir'.
+When `default', let `oj' and `oj-prepare' use their own default cookie jar."
+  :group 'oj
+  :type '(choice (const :tag "Dedicated cookie.jar in oj-home-dir" nil)
+                 (const :tag "Use oj default cookie jar" default)
+                 (file :tag "Custom cookie jar file")))
+
+(defcustom oj-cookie-ttl-days 180
+  "Number of days until cookies written by `oj-login-cookie' expire."
+  :group 'oj
+  :type 'integer)
+
 (defcustom oj-test-time-limit nil
   "Time limit in seconds passed to `oj test' via `-t'.
 When nil, no `-t' flag is added unless specified in `oj-test-args'."
@@ -301,6 +315,13 @@ NOTE: online-judge symbol MUST NOT include slash (\"/\").")
 
 ;;; Functions
 
+(defvar oj-cookie-defaults
+  '((atcoder . ((name . "REVEL_SESSION")
+                (domain . ".atcoder.jp")
+                (path . "/")
+                (secure . t))))
+  "Default cookie attributes per judge for `oj-login-cookie'.")
+
 (defvar oj-buffer nil
   "Current shell buffer for `oj' commands.")
 
@@ -536,6 +557,151 @@ Keep the established workspace names and leave encoded IDs unchanged."
         (push (oj--shell-command "pipx" "install" (cdr entry)) commands)))
     (nreverse commands)))
 
+(defun oj--cookie-jar-path (&optional require-file)
+  "Return the local cookie jar path, or nil when `oj-cookie-jar' is `default'.
+When REQUIRE-FILE is non-nil, signal a user error if no file path is configured."
+  (cond
+   ((eq oj-cookie-jar 'default)
+    (when require-file
+      (user-error "Set `oj-cookie-jar' to nil or a local file path to store cookies"))
+    nil)
+   ((null oj-cookie-jar)
+    (oj--workspace-directory "cookie.jar"))
+   ((and (stringp oj-cookie-jar) (not (string-empty-p oj-cookie-jar)))
+    (let ((path (expand-file-name oj-cookie-jar)))
+      (when (file-remote-p path)
+        (user-error "Cookie jar must be a local file"))
+      path))
+   (t
+    (user-error "Invalid `oj-cookie-jar' value"))))
+
+(defun oj--oj-global-args ()
+  "Return global `oj' CLI arguments for the configured cookie jar."
+  (when-let* ((jar (oj--cookie-jar-path)))
+    (list "--cookie" jar)))
+
+(defun oj--prepare-cookie-args ()
+  "Return `-c' cookie arguments for `oj-prepare' unless already overridden."
+  (when-let* ((jar (and (not (oj--args-have-option-p oj-prepare-args '("-c" "--cookie")))
+                        (oj--cookie-jar-path))))
+    (list "-c" jar)))
+
+(defun oj--judge-url (name)
+  "Return the validated URL for online judge NAME or a full HTTP(S) URL."
+  (let ((url (if (oj--web-url-p name)
+                 (progn (oj--web-url name) name)
+               (alist-get 'url (alist-get (intern-soft name) oj-online-judges)))))
+    (unless url
+      (user-error "Unknown online judge: %s" name))
+    url))
+
+(defun oj--cookie-defaults-for (name)
+  "Return cookie defaults alist for online judge NAME or full URL."
+  (or (alist-get (intern-soft name) oj-cookie-defaults)
+      (let* ((url (oj--judge-url name))
+             (parsed (oj--web-url url)))
+        `((domain . ,(concat "." (downcase (url-host parsed))))
+          (path . "/")
+          (secure . ,(equal (url-type parsed) "https"))))))
+
+(defun oj--lwp-escape (value)
+  "Escape VALUE for a double-quoted LWP-Cookies-2.0 field."
+  (when (string-match-p "[[:cntrl:]]" value)
+    (user-error "Cookie value must not contain control characters"))
+  (replace-regexp-in-string "[\\\\\"]" "\\\\\\&" value))
+
+(defun oj--lwp-default-expires (&optional now)
+  "Return a UTC LWP expires timestamp `oj-cookie-ttl-days' after NOW."
+  (unless (and (integerp oj-cookie-ttl-days) (> oj-cookie-ttl-days 0))
+    (user-error "Variable `oj-cookie-ttl-days' must be a positive integer"))
+  (format-time-string
+   "%Y-%m-%d %H:%M:%SZ"
+   (time-add (or now (current-time))
+             (seconds-to-time (* oj-cookie-ttl-days 86400)))
+   t))
+
+(defun oj--lwp-cookie-line (name value domain &optional path secure expires)
+  "Build one LWP-Cookies-2.0 Set-Cookie3 entry.
+NAME and VALUE are the cookie name and value for DOMAIN and PATH.
+When SECURE is non-nil, mark the cookie secure.  EXPIRES defaults to
+`oj-cookie-ttl-days' from now."
+  (let ((path* (or path "/"))
+        (expires* (or expires (oj--lwp-default-expires))))
+    (unless (and (stringp name)
+                 (string-match-p "\\`[A-Za-z0-9!#$%&'*+.^_`|~-]+\\'" name))
+      (user-error "Invalid cookie name"))
+    (unless (and (stringp value) (not (string-empty-p value)))
+      (user-error "Cookie value must not be empty"))
+    (unless (and (stringp domain)
+                 (string-match-p "\\`\\.?[A-Za-z0-9.-]+\\'" domain)
+                 (not (member domain '("." "..")))
+                 (not (string-match-p "\\.\\." domain)))
+      (user-error "Invalid cookie domain: %s" domain))
+    (unless (and (stringp path*)
+                 (string-prefix-p "/" path*)
+                 (not (string-match-p "[[:cntrl:]\";]" path*)))
+      (user-error "Invalid cookie path: %s" path*))
+    (unless (and (stringp expires*)
+                 (string-match-p "\\`[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\} [0-9]\\{2\\}:[0-9]\\{2\\}:[0-9]\\{2\\}Z\\'"
+                                 expires*))
+      (user-error "Invalid cookie expires timestamp: %s" expires*))
+    (format "Set-Cookie3: %s=\"%s\"; path=\"%s\"; domain=\"%s\"; path_spec;%s%s expires=\"%s\"; version=0"
+            name
+            (oj--lwp-escape value)
+            path*
+            domain
+            (if (string-prefix-p "." domain) " domain_dot;" "")
+            (if secure " secure;" "")
+            expires*)))
+
+(defun oj--lwp-line-matches-p (line name domain path)
+  "Return non-nil if LWP entry LINE matches cookie NAME, DOMAIN, and PATH."
+  (let ((case-fold-search nil))
+    (and (string-prefix-p (concat "Set-Cookie3: " name "=") line)
+         (string-match-p
+          (concat ";[[:space:]]*path=\"" (regexp-quote path) "\"\\(?:;\\|\\'\\)")
+          line)
+         (let ((case-fold-search t))
+           (string-match-p
+            (concat ";[[:space:]]*domain=\"" (regexp-quote domain) "\"\\(?:;\\|\\'\\)")
+            line)))))
+
+(defun oj--lwp-upsert-cookie (content name value domain &optional path secure expires)
+  "Return LWP cookie jar CONTENT with cookie NAME/VALUE for DOMAIN and PATH set.
+Replaces any matching entry and preserves all other entries.  SECURE and
+EXPIRES are passed to `oj--lwp-cookie-line'."
+  (let* ((path* (or path "/"))
+         (entry (oj--lwp-cookie-line name value domain path* secure expires))
+         (lines (split-string (or content "") "\r?\n" t))
+         replaced result)
+    (dolist (line lines)
+      (cond
+       ((string-prefix-p "#LWP-Cookies-" line) nil)
+       ((oj--lwp-line-matches-p line name domain path*)
+        (unless replaced
+          (push entry result)
+          (setq replaced t)))
+       (t (push line result))))
+    (unless replaced
+      (push entry result))
+    (concat "#LWP-Cookies-2.0\n"
+            (mapconcat #'identity (nreverse result) "\n")
+            "\n")))
+
+(defun oj--write-cookie-jar (jar-file name value domain &optional path secure expires)
+  "Write cookie NAME/VALUE for DOMAIN and PATH into JAR-FILE with mode 0600.
+SECURE and EXPIRES are passed to `oj--lwp-upsert-cookie'."
+  (let* ((existing (when (file-exists-p jar-file)
+                     (with-temp-buffer
+                       (insert-file-contents jar-file)
+                       (buffer-string))))
+         (updated (oj--lwp-upsert-cookie existing name value domain path secure expires)))
+    (make-directory (file-name-directory jar-file) t)
+    (with-file-modes #o600
+      (write-region updated nil jar-file nil 'silent))
+    (set-file-modes jar-file #o600)
+    jar-file))
+
 (defun oj--parent-dir (path)
   "Return the parent directory to PATH."
   (let ((dir (directory-file-name (expand-file-name path default-directory))))
@@ -585,14 +751,72 @@ Keep the established workspace names and leave encoded IDs unchanged."
 
 ;;;###autoload
 (defun oj-login (name)
-  "Log in to the online judge identified by NAME or a full URL."
+  "Log in to the online judge identified by NAME or a full URL.
+Note that password login fails on judges protected by CAPTCHA or Cloudflare
+Turnstile (such as AtCoder); use `oj-login-cookie' instead."
   (interactive (list (completing-read "Login for: " oj-online-judges)))
-  (let ((url (if (oj--web-url-p name)
-                 (progn (oj--web-url name) name)
-               (alist-get 'url (alist-get (intern-soft name) oj-online-judges)))))
-    (unless url
-      (user-error "Unknown online judge: %s" name))
-    (oj--exec-script (apply #'oj--shell-command "oj" "login" url oj-login-args))))
+  (let ((url (oj--judge-url name)))
+    (oj--exec-script
+     (apply #'oj--shell-command "oj"
+            (append (oj--oj-global-args) (list "login" url) oj-login-args)))))
+
+;;;###autoload
+(defun oj-login-cookie (judge cookie-name cookie-value &optional domain path)
+  "Store a browser session cookie for JUDGE in `oj-cookie-jar'.
+COOKIE-NAME defaults to \"REVEL_SESSION\" for AtCoder.  COOKIE-VALUE is read
+via `read-passwd' so it is kept out of minibuffer history and shell logs.
+With a prefix argument, also prompt for DOMAIN and PATH."
+  (interactive
+   (let* ((chosen (completing-read "Cookie login for (default atcoder): "
+                                   oj-online-judges nil nil nil nil "atcoder"))
+          (judge* (if (string-empty-p chosen) "atcoder" chosen))
+          (defaults (oj--cookie-defaults-for judge*))
+          (default-name (alist-get 'name defaults))
+          (name (read-string
+                 (if default-name
+                     (format "Cookie name (default %s): " default-name)
+                   "Cookie name: ")
+                 nil nil default-name))
+          (default-domain (alist-get 'domain defaults))
+          (default-path (or (alist-get 'path defaults) "/"))
+          (dom (if current-prefix-arg
+                   (read-string (format "Cookie domain (default %s): " default-domain)
+                                nil nil default-domain)
+                 default-domain))
+          (pth (if current-prefix-arg
+                   (read-string (format "Cookie path (default %s): " default-path)
+                                nil nil default-path)
+                 default-path))
+          (val (read-passwd (format "Cookie value for %s (%s): " judge* name))))
+     (list judge* name val dom pth)))
+  (let* ((defaults (oj--cookie-defaults-for judge))
+         (domain* (or domain (alist-get 'domain defaults)))
+         (path* (or path (alist-get 'path defaults) "/"))
+         (secure (alist-get 'secure defaults))
+         (value (string-trim cookie-value "[ \t]+" "[ \t]+"))
+         (jar (oj--cookie-jar-path t)))
+    (oj--write-cookie-jar jar cookie-name value domain* path* secure)
+    (message "Saved %s cookie for %s to %s" cookie-name domain* jar)
+    jar))
+
+;;;###autoload
+(defun oj-login-check (name)
+  "Check whether `oj' is logged in to online judge NAME or full URL.
+Runs `oj login --check' synchronously with `oj-cookie-jar', reports the
+result via `message', and returns non-nil when logged in."
+  (interactive (list (completing-read "Check login for: " oj-online-judges)))
+  (let ((url (oj--judge-url name)))
+    (unless (executable-find "oj")
+      (user-error "Install `oj' first (try M-x oj-install-packages)"))
+    (let* ((args (append (oj--oj-global-args) (list "login" "--check" url)))
+           (status (with-temp-buffer
+                     (apply #'call-process "oj" nil t nil args))))
+      (if (eql status 0)
+          (progn
+            (message "Logged in to %s" url)
+            t)
+        (message "Not logged in to %s (exit %s)" url status)
+        nil))))
 
 ;;;###autoload
 (defun oj-prepare (name)
@@ -609,7 +833,10 @@ Keep the established workspace names and leave encoded IDs unchanged."
     (make-directory path t)
     (oj--exec-script
      (oj--join-scripts (oj--shell-command "cd" path)
-                       (apply #'oj--shell-command "oj-prepare" url oj-prepare-args)))
+                       (apply #'oj--shell-command "oj-prepare"
+                              (append (oj--prepare-cookie-args)
+                                      (list url)
+                                      oj-prepare-args))))
     (oj-open-home-dir contestdir)))
 
 (defun oj--sample-files (file)
@@ -656,8 +883,10 @@ When SAMPLE-PATHS is non-nil, pass those paths to `oj test'."
   "Build the shell command to submit FILE using Quickrun INFO."
   (let ((compiler (alist-get :command (and (listp info) info))))
     (apply #'oj--shell-command
-           "oj" "submit" file
-           (append oj-submit-args
+           "oj"
+           (append (oj--oj-global-args)
+                   (list "submit" file)
+                   oj-submit-args
                    (when (or (equal "clang" oj-compiler-c)
                              (and (stringp compiler) (string-match-p "clang" compiler)))
                      '("--guess-cxx-compiler" "clang"))
