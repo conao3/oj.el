@@ -339,10 +339,9 @@ When SAVE is non-nil, offer to save changes before using the file."
         (quickrun--command-info key)
       (quickrun/command-info key))))
 
-(defun oj--test-commands (file)
-  "Return expanded Quickrun commands for FILE."
+(defun oj--test-commands-for-info (file info)
+  "Return expanded Quickrun commands for FILE using command INFO."
   (let* ((shell-file-name oj-shell-program)
-         (info (oj--quickrun-command-info file))
          (templates (if (fboundp 'quickrun--extract-template)
                         (quickrun--extract-template :exec info t)
                       (quickrun/extract-template :exec info t)))
@@ -350,14 +349,18 @@ When SAVE is non-nil, offer to save changes before using the file."
                    (quickrun--template-argument info file)
                  (quickrun/template-argument info file)))
          (spec (mapcar (lambda (arg)
-                        (let ((key (aref (car arg) 1))
-                              (value (cdr arg)))
-                          (cons key
-                                (if (memq key '(?c ?o ?a))
-                                    value
-                                  (shell-quote-argument value)))))
-                      args)))
+                         (let ((key (aref (car arg) 1))
+                               (value (cdr arg)))
+                           (cons key
+                                 (if (memq key '(?c ?o ?a))
+                                     value
+                                   (shell-quote-argument value)))))
+                       args)))
     (mapcar (lambda (template) (format-spec template spec)) templates)))
+
+(defun oj--test-commands (file)
+  "Return expanded Quickrun commands for FILE."
+  (oj--test-commands-for-info file (oj--quickrun-command-info file)))
 
 (defun oj--safe-component-p (component)
   "Return non-nil if COMPONENT can be used as a workspace name."
@@ -591,6 +594,35 @@ Keep the established workspace names and leave encoded IDs unchanged."
                       directory)
                     nil t)))
 
+(defun oj--test-script-commands (file info &optional sample-paths)
+  "Return shell commands to compile and test FILE with Quickrun INFO.
+When SAMPLE-PATHS is non-nil, pass those paths to `oj test'."
+  (let ((commands (catch 'quickrun (oj--test-commands-for-info file info))))
+    (when (stringp commands)
+      (user-error "Quickrun: %s" commands))
+    (unless commands
+      (user-error "Quickrun has no command for this solution"))
+    (let ((runtime (car (last commands))))
+      (cons (oj--shell-command "cd" (file-name-directory file))
+            (append (butlast commands)
+                    (list (apply #'oj--shell-command "oj" "test"
+                                 (append oj-test-args (list "-c" runtime)
+                                         (when sample-paths
+                                           (cons "--" sample-paths))))))))))
+
+(defun oj--submit-command (file info)
+  "Build the shell command to submit FILE using Quickrun INFO."
+  (let ((compiler (alist-get :command (and (listp info) info))))
+    (apply #'oj--shell-command
+           "oj" "submit" file
+           (append oj-submit-args
+                   (when (or (equal "clang" oj-compiler-c)
+                             (and (stringp compiler) (string-match-p "clang" compiler)))
+                     '("--guess-cxx-compiler" "clang"))
+                   (when (or (equal "pypy" oj-compiler-python)
+                             (and (stringp compiler) (string-match-p "pypy" compiler)))
+                     '("--guess-python-interpreter" "pypy"))))))
+
 ;;;###autoload
 (defun oj-test (&optional sample)
   "Compile the current solution if needed and run its sample tests.
@@ -599,42 +631,38 @@ against the matching .out file."
   (interactive (list (when current-prefix-arg (oj--read-sample-file))))
   (let* ((sample-paths (and sample (oj--sample-files sample)))
          (file (oj--source-file t))
-         (commands (catch 'quickrun (oj--test-commands file))))
-    (when (stringp commands)
-      (user-error "Quickrun: %s" commands))
-    (unless commands
-      (user-error "Quickrun has no command for this solution"))
-    (let ((runtime (car (last commands))))
-      (oj--exec-script
-       (apply #'oj--join-scripts
-              (oj--shell-command "cd" (file-name-directory file))
-              (append (butlast commands)
-                      (list (apply #'oj--shell-command "oj" "test"
-                                   (append oj-test-args (list "-c" runtime)
-                                           (when sample-paths
-                                             (cons "--" sample-paths)))))))))))
+         (info (catch 'quickrun (oj--quickrun-command-info file))))
+    (when (stringp info)
+      (user-error "Quickrun: %s" info))
+    (oj--exec-script
+     (apply #'oj--join-scripts
+            (oj--test-script-commands file info sample-paths)))))
 
 ;;;###autoload
 (defun oj-submit ()
   "Submit the current solution file."
   (interactive)
   (let* ((file (oj--source-file t))
-         (info (catch 'quickrun (oj--quickrun-command-info file)))
-         (compiler (alist-get :command (and (listp info) info))))
+         (info (catch 'quickrun (oj--quickrun-command-info file))))
     (when (stringp info)
       (user-error "Quickrun: %s" info))
     (oj--exec-script
      (oj--join-scripts
       (oj--shell-command "cd" (file-name-directory file))
-      (apply #'oj--shell-command
-             "oj" "submit" file
-             (append oj-submit-args
-                     (when (or (equal "clang" oj-compiler-c)
-                               (and (stringp compiler) (string-match-p "clang" compiler)))
-                       '("--guess-cxx-compiler" "clang"))
-                     (when (or (equal "pypy" oj-compiler-python)
-                               (and (stringp compiler) (string-match-p "pypy" compiler)))
-                       '("--guess-python-interpreter" "pypy"))))))))
+      (oj--submit-command file info)))))
+
+;;;###autoload
+(defun oj-test-submit ()
+  "Compile, run all sample tests, and submit if every sample passes."
+  (interactive)
+  (let* ((file (oj--source-file t))
+         (info (catch 'quickrun (oj--quickrun-command-info file))))
+    (when (stringp info)
+      (user-error "Quickrun: %s" info))
+    (oj--exec-script
+     (apply #'oj--join-scripts
+            (append (oj--test-script-commands file info)
+                    (list (oj--submit-command file info)))))))
 
 (defun oj--visit-task (offset)
   "Visit the solution in the task OFFSET positions from the current task."

@@ -48,7 +48,8 @@
 
 (cort-deftest oj-non-file
   '((:cort-error user-error (with-temp-buffer (oj-test)))
-    (:cort-error user-error (with-temp-buffer (oj-submit)))))
+    (:cort-error user-error (with-temp-buffer (oj-submit)))
+    (:cort-error user-error (with-temp-buffer (oj-test-submit)))))
 
 (defun oj-tests--local-test (select-sample &optional real-quickrun)
   "Run a test chain in a real shell, optionally using REAL-QUICKRUN.
@@ -159,13 +160,181 @@ When SELECT-SAMPLE is non-nil, exercise the prefix-argument command path."
 (cort-deftest oj-save-modified-source
   '((:equal (oj-tests--save-modified-source) '(rejected t t nil))))
 
+(defun oj-tests--test-submit (mode &optional real-quickrun)
+  "Run `oj-test-submit' in a real shell for MODE, optionally with REAL-QUICKRUN.
+MODE is `pass', `test-fail', or `compile-fail'."
+  (let* ((root (make-temp-file "oj submit " t))
+         (source (expand-file-name "sum's solution.sh" root))
+         (stub (expand-file-name "oj" root))
+         (test-marker (expand-file-name "test-ran" root))
+         (submit-marker (expand-file-name "submitted" root))
+         (oj-shell-program (executable-find "sh"))
+         (shell-file-name "unused-shell")
+         (process-environment (copy-sequence process-environment))
+         (oj-test-args '("--tle" "2"))
+         (oj-submit-args '("-y" "--no-open"))
+         (oj-compiler-c "gcc")
+         (oj-compiler-python "cpython")
+         (oj-buffer nil)
+         shell-buffer)
+    (unwind-protect
+        (progn
+          (with-temp-file source
+            (insert (if (eq mode 'test-fail)
+                        "printf 'wrong\\n'\n"
+                      "printf 'expected\\n'\n")))
+          (with-temp-file stub
+            (insert "#!/bin/sh\n"
+                    "case \"$1\" in\n"
+                    "  test)\n"
+                    "    printf 'ran' > ./test-ran\n"
+                    "    test \"$2\" = --tle && test \"$3\" = 2 && test \"$4\" = -c || exit 1\n"
+                    "    out=$(sh -c \"$5\") || exit 1\n"
+                    "    test \"$out\" = expected || exit 1\n"
+                    "    ;;\n"
+                    "  submit)\n"
+                    "    shift\n"
+                    "    printf '%s\\n' \"$@\" > ./submitted\n"
+                    "    ;;\n"
+                    "  *) exit 1 ;;\n"
+                    "esac\n"))
+          (set-file-modes stub #o700)
+          (setenv "PATH" (concat root path-separator (getenv "PATH")))
+          (let ((default-directory temporary-file-directory))
+            (save-window-excursion
+              (oj-open-shell)
+              (setq shell-buffer oj-buffer)
+              (with-temp-buffer
+                (setq buffer-file-name source)
+                (if real-quickrun
+                    (call-interactively #'oj-test-submit)
+                  (cl-letf (((symbol-function 'oj--quickrun-command-info)
+                             (lambda (_) '((:command . "clang++"))))
+                            ((symbol-function 'quickrun--extract-template)
+                             (lambda (&rest _)
+                               (list (if (eq mode 'compile-fail) "false" "test -f %s")
+                                     "%c %s")))
+                            ((symbol-function 'quickrun--template-argument)
+                             (lambda (_info file)
+                               (list '("%c" . "sh") (cons "%s" file)))))
+                    (call-interactively #'oj-test-submit))))
+              (comint-send-string (get-buffer-process shell-buffer)
+                                  "printf '%s-%s\\n' oj-sentinel done\n")))
+          (let ((process (get-buffer-process shell-buffer))
+                (deadline (+ (float-time) 5))
+                done)
+            (while (and (not done) (process-live-p process)
+                        (< (float-time) deadline))
+              (accept-process-output process 0.05)
+              (with-current-buffer shell-buffer
+                (setq done (string-match-p "oj-sentinel-done\r?$"
+                                           (buffer-string)))))
+            (list (not (null done))
+                  (file-exists-p test-marker)
+                  (file-exists-p submit-marker)
+                  (when (file-exists-p submit-marker)
+                    (with-temp-buffer
+                      (insert-file-contents submit-marker)
+                      (split-string (buffer-string) "\n" t))))))
+      (when (buffer-live-p shell-buffer)
+        (let ((process (get-buffer-process shell-buffer)))
+          (when process (delete-process process)))
+        (kill-buffer shell-buffer))
+      (delete-directory root t))))
+
+(cort-deftest oj-test-submit
+  '((:equal
+     (let ((res (oj-tests--test-submit 'pass)))
+       (list (nth 0 res) (nth 1 res) (nth 2 res)
+             (file-name-nondirectory (car (nth 3 res)))
+             (cdr (nth 3 res))))
+     '(t t t "sum's solution.sh" ("-y" "--no-open" "--guess-cxx-compiler" "clang")))
+    (:equal (oj-tests--test-submit 'test-fail) '(t t nil nil))
+    (:equal (oj-tests--test-submit 'compile-fail) '(t nil nil nil))))
+
+(cort-deftest oj-test-submit-guards
+  '((:equal
+     (let ((file (make-temp-file "oj submit guard " nil ".sh"))
+           (make-backup-files nil)
+           called buf)
+       (unwind-protect
+           (progn
+             (setq buf (find-file-noselect file))
+             (with-current-buffer buf
+               (insert "echo unsaved\n")
+               (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) nil))
+                         ((symbol-function 'oj--exec-script)
+                          (lambda (_) (setq called t))))
+                 (list (condition-case nil (oj-test-submit) (user-error 'rejected))
+                       called))))
+         (when (buffer-live-p buf) (kill-buffer buf))
+         (delete-file file)))
+     '(rejected nil))
+    (:equal
+     (let ((file (make-temp-file "oj submit quickrun " nil ".sh"))
+           called)
+       (unwind-protect
+           (with-temp-buffer
+             (setq buffer-file-name file)
+             (cl-letf (((symbol-function 'oj--quickrun-command-info)
+                        (lambda (_) (throw 'quickrun "unsupported")))
+                       ((symbol-function 'oj--exec-script)
+                        (lambda (_) (setq called t))))
+               (list (condition-case nil (oj-test-submit) (user-error 'rejected))
+                     called)))
+         (delete-file file)))
+     '(rejected nil))
+    (:equal
+     (let ((file (make-temp-file "oj submit empty " nil ".sh"))
+           called)
+       (unwind-protect
+           (with-temp-buffer
+             (setq buffer-file-name file)
+             (cl-letf (((symbol-function 'oj--quickrun-command-info) (lambda (_) nil))
+                       ((symbol-function 'oj--test-commands-for-info) (lambda (_ _) nil))
+                       ((symbol-function 'oj--exec-script)
+                        (lambda (_) (setq called t))))
+               (list (condition-case nil (oj-test-submit) (user-error 'rejected))
+                     called)))
+         (delete-file file)))
+     '(rejected nil))))
+
+(cort-deftest oj-submit-flags
+  '((:equal
+     (let ((file (make-temp-file "oj submit flags " nil ".py"))
+           (oj-compiler-c "gcc")
+           (oj-compiler-python "pypy")
+           (oj-submit-args '("-y" "--wait" "2"))
+           scripts)
+       (unwind-protect
+           (with-temp-buffer
+             (setq buffer-file-name file)
+             (cl-letf (((symbol-function 'oj--quickrun-command-info)
+                        (lambda (_) '((:command . "clang++"))))
+                       ((symbol-function 'oj--exec-script)
+                        (lambda (script) (push script scripts))))
+               (oj-submit)
+               (list (length scripts)
+                     (not (null (string-match-p "--guess-cxx-compiler clang" (car scripts))))
+                     (not (null (string-match-p "--guess-python-interpreter pypy" (car scripts))))
+                     (not (null (string-match-p "--wait 2" (car scripts)))))))
+         (delete-file file)))
+     '(1 t t t))))
+
 (when (require 'quickrun nil t)
   (cort-deftest oj-real-quickrun
     '((:equal
        (let ((quickrun-option-cmd-alist
               '((:command . "sh") (:exec . ("test -f %s" "%c %s")))))
          (oj-tests--local-test nil t))
-       (list (executable-find "sh") t)))))
+       (list (executable-find "sh") t))
+      (:equal
+       (let* ((quickrun-option-cmd-alist
+               '((:command . "sh") (:exec . ("test -f %s" "%c %s"))))
+              (res (oj-tests--test-submit 'pass t)))
+         (list (nth 0 res) (nth 1 res) (nth 2 res)
+               (cdr (nth 3 res))))
+       '(t t t ("-y" "--no-open"))))))
 
 (cort-deftest oj-prepare-workspace
   '((:equal

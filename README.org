@@ -216,6 +216,11 @@ commands.
 =M-x oj-submit= submit your code to online judge.
 (The first time, you need =M-x oj-login= per online judges.)
 
+** oj-test-submit
+=M-x oj-test-submit= compiles the current solution if needed, runs all
+sample tests, and submits automatically only when all tests pass.
+It uses =oj-test-args= and =oj-submit-args= (including =-y= by default).
+
 * Customize
 ** Variables
 - oj-shell-program :: The shell executable used by the =*oj - SHELL*= buffer. Defaults to =shell-file-name=.
