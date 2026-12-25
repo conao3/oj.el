@@ -63,9 +63,11 @@ Each SPEC is passed to `pipx install' when EXECUTABLE is missing."
                 :value-type (string :tag "pipx package spec")))
 
 (defcustom oj-cookie-jar nil
-  "Path to the LWP cookie jar used by `oj' and `oj-prepare'.
+  "Path to the LWP cookie jar passed to `oj'.
 When nil, use \"cookie.jar\" inside `oj-home-dir'.
-When `default', let `oj' and `oj-prepare' use their own default cookie jar."
+When `default', let `oj' use its own default cookie jar.
+The `oj-prepare' executable always reads the default cookie jar of `oj'.
+Set this to the path of that jar to share one session with both tools."
   :group 'oj
   :type '(choice (const :tag "Dedicated cookie.jar in oj-home-dir" nil)
                  (const :tag "Use oj default cookie jar" default)
@@ -580,12 +582,6 @@ When REQUIRE-FILE is non-nil, signal a user error if no file path is configured.
   (when-let* ((jar (oj--cookie-jar-path)))
     (list "--cookie" jar)))
 
-(defun oj--prepare-cookie-args ()
-  "Return `-c' cookie arguments for `oj-prepare' unless already overridden."
-  (when-let* ((jar (and (not (oj--args-have-option-p oj-prepare-args '("-c" "--cookie")))
-                        (oj--cookie-jar-path))))
-    (list "-c" jar)))
-
 (defun oj--judge-url (name)
   "Return the validated URL for online judge NAME or a full HTTP(S) URL."
   (let ((url (if (oj--web-url-p name)
@@ -655,7 +651,9 @@ When SECURE is non-nil, mark the cookie secure.  EXPIRES defaults to
             expires*)))
 
 (defun oj--lwp-line-matches-p (line name domain path)
-  "Return non-nil if LWP entry LINE matches cookie NAME, DOMAIN, and PATH."
+  "Return non-nil if LWP entry LINE matches cookie NAME, DOMAIN, and PATH.
+Ignore a leading dot in the domain, so host-only cookies also match.
+Quotes around the domain are optional, as in jars written by Python."
   (let ((case-fold-search nil))
     (and (string-prefix-p (concat "Set-Cookie3: " name "=") line)
          (string-match-p
@@ -663,7 +661,9 @@ When SECURE is non-nil, mark the cookie secure.  EXPIRES defaults to
           line)
          (let ((case-fold-search t))
            (string-match-p
-            (concat ";[[:space:]]*domain=\"" (regexp-quote domain) "\"\\(?:;\\|\\'\\)")
+            (concat ";[[:space:]]*domain=\"?\\.?"
+                    (regexp-quote (string-remove-prefix "." domain))
+                    "\"?\\(?:;\\|\\'\\)")
             line)))))
 
 (defun oj--lwp-upsert-cookie (content name value domain &optional path secure expires)
@@ -834,9 +834,7 @@ result via `message', and returns non-nil when logged in."
     (oj--exec-script
      (oj--join-scripts (oj--shell-command "cd" path)
                        (apply #'oj--shell-command "oj-prepare"
-                              (append (oj--prepare-cookie-args)
-                                      (list url)
-                                      oj-prepare-args))))
+                              url oj-prepare-args)))
     (oj-open-home-dir contestdir)))
 
 (defun oj--sample-files (file)

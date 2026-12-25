@@ -354,14 +354,14 @@ MODE is `pass', `test-fail', or `compile-fail'."
              (list (oj-prepare "1349/A")
                    (file-directory-p (expand-file-name "codeforces/1349_A" oj-home-dir))
                    (length scripts)
-                   (not (null (string-match-p
-                               (regexp-quote
-                                (oj--shell-command
-                                 "-c" (expand-file-name "cookie.jar" oj-home-dir)))
-                               (car scripts))))
-                   (string-suffix-p (shell-quote-argument "a b.toml") (car scripts))))
+                   (string-suffix-p
+                    (concat " && "
+                            (oj--shell-command
+                             "oj-prepare" "https://codeforces.com/contest/1349/problem/A"
+                             "--config-file" "a b.toml"))
+                    (car scripts))))
          (delete-directory root t)))
-     '("codeforces/1349_A" t 1 t t))))
+     '("codeforces/1349_A" t 1 t))))
 
 
 (cort-deftest oj-workspace-url-mapping
@@ -582,6 +582,20 @@ MODE is `pass', `test-fail', or `compile-fail'."
      '("#LWP-Cookies-2.0"
        "Set-Cookie3: REVEL_SESSION=\"new\"; path=\"/\"; domain=\".atcoder.jp\"; path_spec; domain_dot; secure; expires=\"2027-06-15 00:00:00Z\"; version=0"
        "Set-Cookie3: other=\"keep\"; path=\"/\"; domain=\".codeforces.com\"; path_spec; domain_dot; secure; expires=\"2027-01-01 00:00:00Z\"; version=0"))
+    (:equal
+     (split-string
+      (oj--lwp-upsert-cookie
+       (concat "#LWP-Cookies-2.0\n"
+               "Set-Cookie3: REVEL_SESSION=anonymous; path=\"/\"; domain=atcoder.jp; path_spec; secure; HttpOnly=None; version=0\n"
+               "Set-Cookie3: REVEL_SESSION=\"old\"; path=\"/\"; domain=\".atcoder.jp\"; path_spec; domain_dot; secure; version=0\n"
+               "Set-Cookie3: REVEL_SESSION=keep; path=\"/\"; domain=notatcoder.jp; path_spec; version=0\n"
+               "Set-Cookie3: REVEL_FLASH=keep; path=\"/\"; domain=atcoder.jp; path_spec; version=0\n")
+       "REVEL_SESSION" "new" ".atcoder.jp" "/" t "2027-06-15 00:00:00Z")
+      "\n" t)
+     '("#LWP-Cookies-2.0"
+       "Set-Cookie3: REVEL_SESSION=\"new\"; path=\"/\"; domain=\".atcoder.jp\"; path_spec; domain_dot; secure; expires=\"2027-06-15 00:00:00Z\"; version=0"
+       "Set-Cookie3: REVEL_SESSION=keep; path=\"/\"; domain=notatcoder.jp; path_spec; version=0"
+       "Set-Cookie3: REVEL_FLASH=keep; path=\"/\"; domain=atcoder.jp; path_spec; version=0"))
     (:cort-error user-error (oj--lwp-cookie-line "bad name" "val" ".atcoder.jp"))
     (:cort-error user-error (oj--lwp-cookie-line "REVEL_SESSION" "" ".atcoder.jp"))
     (:cort-error user-error (oj--lwp-cookie-line "REVEL_SESSION" "a\nb" ".atcoder.jp"))
@@ -633,12 +647,7 @@ MODE is `pass', `test-fail', or `compile-fail'."
     (:cort-error user-error (let ((oj-cookie-jar 'default))
                               (oj-login-cookie "atcoder" "REVEL_SESSION" "val")))
     (:cort-error user-error (let ((oj-cookie-jar "/ssh:host:/tmp/cookie.jar"))
-                              (oj--cookie-jar-path)))
-    (:equal (let ((oj-home-dir temporary-file-directory)
-                  (oj-cookie-jar nil)
-                  (oj-prepare-args '("-c" "/tmp/custom.jar")))
-              (oj--prepare-cookie-args))
-            nil)))
+                              (oj--cookie-jar-path)))))
 
 (defun oj-tests--login-check (exit-code)
   "Verify `oj-login-check' handles EXIT-CODE and passes `--cookie'."

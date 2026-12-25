@@ -244,7 +244,9 @@ It uses =oj-test-args= and =oj-submit-args= (including =-y= by default).
 - oj-shell-program :: The shell executable used by the =*oj - SHELL*= buffer. Defaults to =shell-file-name=.
 - oj-home-dir :: A path for generate files.  (default ="~/.emacs.d/oj/"=)
 - oj-package-specs :: Alist of =(EXECUTABLE . SPEC)= entries installed via =pipx= by =oj-install-packages=.
-- oj-cookie-jar :: Path to the LWP cookie jar passed to =oj= and =oj-prepare=.  (default =nil=, meaning =cookie.jar= in =oj-home-dir=; set to ='default= to use =oj='s own jar)
+- oj-cookie-jar :: Path to the LWP cookie jar passed to =oj=.  (default =nil=, meaning =cookie.jar= in =oj-home-dir=; set to ='default= to use =oj='s own jar)
+
+  =oj-prepare= always reads =oj='s own jar. To prepare problems that require login, set this variable to the path of that jar, shown by =oj --help= (for example, =~/.local/share/online-judge-tools/cookie.jar= on Linux).
 - oj-cookie-ttl-days :: Expiration lifetime in days for cookies written by =oj-login-cookie=.  (default =180=)
 - oj-test-time-limit :: Time limit in seconds passed to =oj test= via =-t=.  (default =nil=)
 - oj-default-online-judge :: A online-judge used for guessing.  (default ='codeforces=)
