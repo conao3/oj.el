@@ -1,0 +1,56 @@
+{
+  "base": "3f219df80eacf6bfb19f0a422a76f56ff581247c",
+  "scope": [
+    "oj.el",
+    "oj-tests.el",
+    "Cask",
+    "Makefile",
+    "git-hooks/pre-commit"
+  ],
+  "stage": 1,
+  "findings": [
+    {
+      "id": 1,
+      "category": "test coverage",
+      "location": "oj-tests.el:131-138, oj.el:901-902",
+      "evidence": "Both invalid sample cases accept any user-error. Without a visited solution, oj--source-file raises the same condition if sample checks are bypassed. Suppressing only errors from oj--sample-files leaves all 65 tests green. Exercise the helper directly or provide a valid source and assert the specific failure."
+    },
+    {
+      "id": 2,
+      "category": "unused wrapper",
+      "location": "oj.el:400-402,865",
+      "evidence": "oj--test-commands combines lookup and expansion but has no repository caller. The active path passes precomputed info to oj--test-commands-for-info. Check external private callers before removal."
+    },
+    {
+      "id": 3,
+      "category": "duplication",
+      "location": "oj.el:902-905,914-917,927-930",
+      "evidence": "Test, submit and test-submit repeat the saved-file lookup, Quickrun catch and string-to-user-error conversion. Share the conversion while preserving sample validation order and single lookup per command."
+    },
+    {
+      "id": 4,
+      "category": "duplication",
+      "location": "oj-tests.el:110-119,227-235",
+      "evidence": "Two shell helpers repeat the five-second deadline, process liveness check, output wait and buffer search. A shared waiter must preserve distinct expected output and sentinel patterns."
+    },
+    {
+      "id": 5,
+      "category": "duplication",
+      "location": "oj.el:260-302",
+      "evidence": "The customization choices and judge registry repeat 18 identifiers and display labels. oj-judge-options checks identifier parity but label drift is possible. Verify widget behavior before deriving choices from the registry."
+    },
+    {
+      "id": 6,
+      "category": "documentation",
+      "location": "oj.el:283-306",
+      "evidence": "The sample download list includes aoj-arena but the registry lacks that key. Selecting it as a shortcode judge fails the membership check at line 498. Clarify upstream capabilities versus selectable judges."
+    },
+    {
+      "id": 7,
+      "category": "option handling",
+      "location": "oj.el:535-552,873-874",
+      "evidence": "With oj-test-args set to (\"-t5\") and oj-test-time-limit set to 2, oj--test-time-limit-args returns (\"-t\" \"2\"). The detector misses attached short values and emits two limits. Check attached -t values alongside --tle=5 before generating a default."
+    }
+  ],
+  "notes": "No unconditional assertions, redundant inline comments or fixed sleeps identified. accept-process-output at oj-tests.el lines 116 and 232 returns on process activity. Quickrun slash helpers support the declared 2.2 minimum. The pku and facebook-hacker-cup aliases have regression tests."
+}

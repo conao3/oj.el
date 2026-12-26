@@ -1,0 +1,30 @@
+defgroup oj
+defcustom oj-shell-program
+defcustom oj-home-dir
+defcustom oj-package-specs
+defcustom oj-cookie-jar
+defcustom oj-cookie-ttl-days
+defcustom oj-test-time-limit
+defcustom oj-compiler-c
+defcustom oj-compiler-python
+defcustom oj-login-args
+defcustom oj-prepare-args
+defcustom oj-test-args
+defcustom oj-submit-args
+defcustom oj-default-online-judge
+defvar oj-online-judges
+defvar oj-cookie-defaults
+defvar oj-buffer
+command oj-install-packages ()
+command oj-open-shell ()
+command oj-open-home-dir (&optional contest)
+command oj-login (name)
+command oj-login-cookie (judge cookie-name cookie-value &optional domain path)
+command oj-login-check (name)
+command oj-prepare (name)
+command oj-test (&optional sample)
+command oj-submit ()
+command oj-test-submit ()
+command oj-next ()
+command oj-prev ()
+feature oj

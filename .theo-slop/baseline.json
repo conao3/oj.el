@@ -1,0 +1,44 @@
+{
+  "base": "3f219df80eacf6bfb19f0a422a76f56ff581247c",
+  "environment": "Codex Cloud Debian 13 amd64, Emacs 30.1, Python 3, sh",
+  "dependencies": {
+    "ansi": "584be727097c9e34638d8c6161560de60202fb18",
+    "dash": "d746dd9edcb67a108818beb0cdc78dc1cb466832",
+    "ht": "1c49aad1c820c86f7ee35bf9fff8429502f60fef",
+    "quickrun": "a25264bead36ea4cb8c6fe6ba3755508f5cb8d83",
+    "cort": "8c32160e9462d5214a5c2b9526a1b1c6bed13985"
+  },
+  "command": "bash /tmp/ojvm/em -l oj-tests.el -f cort-test-run",
+  "runner": "Direct emacs-nox -Q --batch with dependency load paths and -L . on uncompiled source. Cask absent.",
+  "runs": 10,
+  "passed_per_run": 65,
+  "failed": 0,
+  "errors": 0,
+  "observed_flakes": 0,
+  "exit_codes": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "wall_seconds": [
+    0.588628865,
+    0.649541372,
+    0.784373325,
+    0.513600797,
+    0.57691614,
+    0.441248217,
+    0.643248014,
+    0.594166949,
+    0.667667041,
+    0.578325474
+  ],
+  "median_seconds": 0.591397907,
+  "scope": "Fresh process including startup and teardown, excluding dependency installation"
+}
