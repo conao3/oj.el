@@ -424,9 +424,10 @@ When SAVE is non-nil, offer to save changes before using the file."
 
 (defun oj--query-id (query)
   "Return the raw value of the first id parameter in QUERY."
-  (when-let* ((field (cl-find-if (lambda (arg) (string-prefix-p "id=" arg))
-                               (split-string (or query "") "&"))))
-    (substring field 3)))
+  (let ((case-fold-search nil))
+    (save-match-data
+      (when (and query (string-match "\\(?:\\`\\|&\\)id=\\([^&]*\\)" query))
+        (match-string 1 query)))))
 
 (defun oj--url-to-dirs (url)
   "Return workspace components for URL, or (\"test\") for an unknown route.
@@ -533,13 +534,15 @@ Keep the established workspace names and leave encoded IDs unchanged."
       dir)))
 
 (defun oj--args-have-option-p (args options)
-  "Return non-nil if ARGS already specifies any option in OPTIONS."
+  "Return non-nil if ARGS already specifies any option in OPTIONS.
+Values may be attached, as in \"--tle=5\" or \"-t5\"."
   (cl-some (lambda (arg)
              (and (stringp arg)
                   (cl-some (lambda (opt)
                              (or (equal arg opt)
-                                 (and (string-prefix-p "--" opt)
-                                      (string-prefix-p (concat opt "=") arg))))
+                                 (string-prefix-p
+                                  (if (string-prefix-p "--" opt) (concat opt "=") opt)
+                                  arg)))
                            options)))
            args))
 

@@ -128,14 +128,22 @@ When SELECT-SAMPLE is non-nil, exercise the prefix-argument command path."
   '((:equal (oj-tests--local-test nil) (list (executable-find "sh") t))
     (:equal (oj-tests--local-test t) (list (executable-find "sh") t))))
 
+(defun oj-tests--sample-error (create)
+  "Return the error message `oj-test' signals for an invalid sample.
+When CREATE is non-nil, the input exists but its expected output does not."
+  (let* ((root (make-temp-file "oj samples " t))
+         (input (expand-file-name "sample.in" root)))
+    (unwind-protect
+        (progn
+          (when create (write-region "" nil input nil 'silent))
+          (condition-case err (oj-test input)
+            (user-error (error-message-string err))))
+      (delete-directory root t))))
+
 (cort-deftest oj-selected-sample-validation
-  '((:cort-error user-error (oj-test (expand-file-name "missing.in" temporary-file-directory)))
-    (:equal
-     (let ((file (make-temp-file "oj unmatched " nil ".in")))
-       (unwind-protect
-           (condition-case nil (oj-test file) (user-error 'rejected))
-         (delete-file file)))
-     'rejected)))
+  '((:equal (oj-tests--sample-error nil) "Choose a readable local .in file")
+    (:equal (oj-tests--sample-error t)
+            "No readable matching .out file for sample.in")))
 
 (defun oj-tests--save-modified-source ()
   "Ensure callers can stop instead of testing an older saved version."
@@ -412,6 +420,12 @@ MODE is `pass', `test-fail', or `compile-fail'."
     (:cort-error user-error (oj--shortname-to-url "1349/A?x=1"))
     (:cort-error user-error (oj--shortname-to-url "1349//A"))))
 
+(cort-deftest oj-query-id
+  '((:equal
+     (mapcar #'oj--query-id
+             '(nil "" "id=" "ID=x&id=2" "xid=1" "id=a&id=b" "x=&id=a=b%20&y"))
+     '(nil nil "" "2" nil "a" "a=b%20"))))
+
 (defun oj-tests--workspace-containment ()
   "Reject workspaces escaping through existing directory symlinks."
   (let* ((root (make-temp-file "oj workspaces " t))
@@ -498,6 +512,12 @@ MODE is `pass', `test-fail', or `compile-fail'."
               (oj--test-time-limit-args))
             nil)
     (:equal (let ((oj-test-time-limit 2) (oj-test-args '("--tle=5")))
+              (oj--test-time-limit-args))
+            nil)
+    (:equal (let ((oj-test-time-limit 2) (oj-test-args '("-t5")))
+              (oj--test-time-limit-args))
+            nil)
+    (:equal (let ((oj-test-time-limit 0) (oj-test-args '("-t5")))
               (oj--test-time-limit-args))
             nil)
     (:cort-error user-error (let ((oj-test-time-limit 0) (oj-test-args nil))
